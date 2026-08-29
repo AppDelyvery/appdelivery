@@ -1,0 +1,25 @@
+-- 0070 — NÃO APLICÁVEL POR NÓS. Registro do alerta `rls_disabled_in_public` (e-mail Supabase 09/08/2026).
+--
+-- O QUE É: a única tabela do schema public sem RLS é `spatial_ref_sys`, do PostGIS (catálogo
+-- de projeções, 8.500 linhas, zero dado de negócio). O `anon` tem SELECT/INSERT/UPDATE/DELETE
+-- nela e a tabela é exposta pelo PostgREST. Testado em 29/08/2026 contra a API pública com a
+-- anon key: GET -> 200, DELETE (filtro impossível, nada apagado) -> 204. Ou seja, é gravável
+-- de fora. Não vaza dado nenhum; o estrago seria apagar o SRID 4326 e derrubar
+-- geography/ST_DWithin — o despacho para de achar entregador.
+--
+-- POR QUE NÃO DÁ PRA CORRIGIR AQUI: o grant foi concedido por `supabase_admin`
+-- (`anon=arwdDxtm/supabase_admin`) e no Postgres só o concedente revoga. O SQL Editor roda
+-- como `postgres`, que não é superuser nem membro de supabase_admin (conferido em
+-- pg_auth_members). O revoke abaixo roda, emite warning e NÃO tem efeito — foi rodado em
+-- 29/08 e os privilégios continuaram true. Ligar RLS também exige ser dono da tabela.
+--
+-- ÚNICA CORREÇÃO REAL: pedir ao suporte da Supabase que rode o revoke como supabase_admin.
+-- DECISÃO DO DONO (29/08/2026): não abrir ticket. Risco aceito enquanto o projeto está
+-- pausado e a base é 100% dado de teste. Se der problema, conserta na hora.
+--
+-- Se um dia o suporte liberar, é este o comando:
+-- revoke insert, update, delete on table public.spatial_ref_sys from anon, authenticated;
+--
+-- Prova do estado atual:
+-- select unnest(relacl)::text from pg_class c join pg_namespace n on n.oid=c.relnamespace
+--  where n.nspname='public' and c.relname='spatial_ref_sys';
