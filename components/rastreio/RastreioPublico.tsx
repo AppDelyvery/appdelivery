@@ -47,6 +47,8 @@ export default function RastreioPublico({ token }: { token: string }) {
   const [comAv, setComAv] = useState("");
   const [avaliando, setAvaliando] = useState(false);
   const [avaliado, setAvaliado] = useState(false);
+  // link encerrado: corrida terminou há mais de 48 h (0074) ou token não existe
+  const [encerrado, setEncerrado] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => start(), 900);
@@ -58,9 +60,11 @@ export default function RastreioPublico({ token }: { token: string }) {
     const sb = getBrowserSupabase();
     if (!sb) return;
     const buscar = async () => {
-      const { data } = await sb.rpc("get_rastreio_publico", { p_token: token });
+      const { data, error } = await sb.rpc("get_rastreio_publico", { p_token: token });
       const row = (data as Info[] | null)?.[0];
-      if (ativo && row) setInfo(row);
+      if (!ativo) return;
+      if (row) { setInfo(row); setEncerrado(false); }
+      else if (!error) setEncerrado(true);
     };
     buscar();
     const id = setInterval(buscar, 6000);
@@ -95,6 +99,16 @@ export default function RastreioPublico({ token }: { token: string }) {
     }
     setAvaliando(false);
   }
+
+  if (encerrado)
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
+        <div className="card" style={{ maxWidth: 420, width: "100%" }}>
+          <div className="card-h"><Icon name="pin" /><h3>Este link de acompanhamento foi encerrado</h3></div>
+          <p className="hint">O rastreio fica disponível durante a entrega e até 48 horas depois. Para qualquer dúvida, fale com a loja que enviou o pedido.</p>
+        </div>
+      </div>
+    );
 
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
