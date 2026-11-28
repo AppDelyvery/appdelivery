@@ -1,0 +1,148 @@
+// E2E do fluxo real (loja → entregador → cliente) pela API pública, como o app faz: supabase-js + anon key + cadastro de contas temporárias.
+// Roda em PRODUÇÃO: cria 2 contas de teste pelo cadastro público + 1 pedido; no fim apaga SÓ o que criou.
+//   node scripts/audit/e2e-fluxo.mjs
+import { readFileSync } from "node:fs";
+import pg from "pg";
+import { createClient } from "@supabase/supabase-js";
+
+const env = Object.fromEntries(readFileSync(new URL("../../.env.local", import.meta.url), "utf8")
+  .split(/\r?\n/).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()]));
+const m = env.DATABASE_URL.match(/^postgres(?:ql)?:\/\/([^:]+):(.*)@([^:/]+):(\d+)\/(.+)$/);
+const db = new pg.Client({ user: m[1], password: m[2], host: m[3], port: +m[4], database: m[5], ssl: { rejectUnauthorized: false } });
+await db.connect();
+const novo = () => createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY, { auth: { persistSession: false } });
+const SENHA = "E2e-" + Math.random().toString(36).slice(2) + "!9";
+const TS = Date.now();
+
+let falhas = 0;
+const ok = (nome, cond, det = "") => { if (!cond) falhas++; console.log(`${cond ? "PASSA" : "FALHA"} · ${nome}${det ? " → " + det : ""}`); };
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// apaga uma linha e tudo que aponta para ela (só o que este teste criou)
+async function apagar(tabela, col, valor, prof = 0) {
+  if (prof > 6) return;
+  const fks = (await db.query(`select conrelid::regclass::text t, a.attname c, af.attname cref from pg_constraint k
+    join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
+    join pg_attribute af on af.attrelid = k.confrelid and af.attnum = k.confkey[1]
+    where k.confrelid = $1::regclass and k.contype = 'f'`, [tabela])).rows;
+  const linhas = (await db.query(`select * from ${tabela} where ${col} = $1`, [valor])).rows;
+  for (const l of linhas) for (const f of fks) if (l[f.cref] != null) await apagar(f.t, f.c, l[f.cref], prof + 1);
+  await db.query(`delete from ${tabela} where ${col} = $1`, [valor]);
+}
+
+const loja = novo(), ent = novo(), cli = novo();
+const criados = [];
+let pid = null;
+try {
+  // cadastro igual ao app (components/auth/Cadastro*.tsx)
+  for (const [sb, papel] of [[loja, "estabelecimento"], [ent, "entregador"]]) {
+    const email = `e2e.${papel}.${TS}@appdelyvery-teste.com`;
+    const { data: su, error } = await sb.auth.signUp({ email, password: SENHA, options: { data: { role: papel, nome: "E2E " + papel } } });
+    ok(`cadastro ${papel} (signUp)`, !error && !!su.session, error?.message ?? (su.session ? "" : "sem sessão"));
+    if (error || !su.session) throw new Error("login");
+    criados.push(su.user.id);
+    const e2 = await sb.from("profiles").insert({ id: su.user.id, role: papel, nome: "E2E " + papel });
+    const e3 = papel === "entregador"
+      ? await sb.from("entregadores").insert({ profile_id: su.user.id, nome: "E2E entregador", cpf: "00000000191", vehicle_type: "moto" })
+      : await sb.from("estabelecimentos").insert({ profile_id: su.user.id, razao_social: "E2E Loja Teste", lat: -10.184, lng: -48.3336 });
+    ok(`cadastro ${papel} grava perfil`, !e2.error && !e3.error, e2.error?.message ?? e3.error?.message);
+  }
+  const { data: estId } = await loja.rpc("estab_do_usuario");
+  const { data: eu } = await ent.from("entregadores").select("id,status,saldo").single();
+  ok("entregador nasce em 'cadastro' (guard)", eu?.status === "cadastro", eu?.status);
+  // papel do admin: aprovar entregador e a loja recarregar saldo (feito como sistema, como o painel/Asaas fariam)
+  await db.query("update entregadores set status = 'aprovado' where id = $1", [eu.id]);
+  await db.query("update estabelecimentos set saldo_carteira = 200 where id = $1", [estId]);
+
+  // entregador fica online perto da coleta
+  const C = { lat: -10.1840, lng: -48.3336 }, E = { lat: -10.2000, lng: -48.3400 };
+  const disp = await ent.rpc("definir_disponibilidade", { p_online: true, p_lng: C.lng, p_lat: C.lat });
+  ok("entregador fica online (RPC)", !disp.error, disp.error?.message);
+
+  // loja cria o pedido igual ao actions/criarPedido.ts (insert pelo client do usuário)
+  const ins = await loja.from("pedidos").insert({
+    estabelecimento_id: estId, coleta_endereco: "E2E coleta", coleta_lat: C.lat, coleta_lng: C.lng,
+    entrega_endereco: "E2E entrega", entrega_lat: E.lat, entrega_lng: E.lng, cliente_final_nome: "Teste E2E",
+    vehicle_type: "moto", distancia_km: 2.2, paradas_extras: 0, minutos_espera: 0,
+    preco_total: 1, preco_entregador: 1, preco_plataforma: 0, status: "buscando", descricao: "teste automatizado E2E",
+  }).select("id").single();
+  ok("loja cria pedido (criarPedido)", !ins.error, ins.error?.message);
+  if (ins.error) throw new Error("insert");
+  pid = ins.data.id;
+  const { data: p } = await loja.from("pedidos").select("id,status,preco_total,preco_entregador,tracking_token").eq("id", pid).single();
+  const { data: cot } = await loja.rpc("preco_por_config", { p_veh: "moto", p_dist: 2.2, p_paradas: 0, p_espera_min: 0 });
+  ok("read-after-write: pedido existe em 'buscando'", p?.status === "buscando", p?.status);
+  ok("preço gravado = tabela do banco (o R$1 forjado foi ignorado)", +p.preco_total === +cot.total && +p.preco_total > 1, `R$ ${p.preco_total}`);
+
+  // loja escuta o status ao vivo (lib/realtime.ts)
+  const vistos = [];
+  const ch = loja.channel(`status:${pid}`).on("postgres_changes",
+    { event: "UPDATE", schema: "public", table: "pedidos", filter: `id=eq.${pid}` },
+    (pl) => { if (pl.new?.status) vistos.push(pl.new.status); });
+  await new Promise((r) => ch.subscribe((s) => s === "SUBSCRIBED" && r()));
+  await espera(1500);
+
+  // entregador: oferta pelo despacho (cron 15 s) ou aceite direto
+  let aceito = false;
+  for (let i = 0; i < 8 && !aceito; i++) {
+    const { data: of } = await ent.rpc("minha_oferta_atual");
+    const o = Array.isArray(of) ? of[0] : of;
+    if (o?.pedido_id === pid || o?.id) {
+      const r = await ent.rpc("aceitar_oferta", { p_oferta_id: o.oferta_id ?? o.id });
+      aceito = !r.error; console.log(`  · oferta recebida, aceite: ${JSON.stringify(r.data ?? r.error?.message)}`);
+    } else await espera(5000);
+  }
+  if (!aceito) {
+    const r = await ent.rpc("aceitar_corrida", { p_pedido_id: pid });
+    console.log(`  · sem oferta em 40 s, aceite direto: ${JSON.stringify(r.data ?? r.error?.message)}`);
+  }
+  const { data: p2 } = await ent.from("pedidos").select("id,status,entregador_id,tracking_token,preco_entregador").eq("id", pid).single();
+  ok("entregador aceitou e lê a corrida", p2?.status === "aceito" && p2?.entregador_id === eu.id, p2?.status);
+  const cod = await ent.from("pedidos").select("codigo_entrega").eq("id", pid);
+  ok("entregador NÃO lê o código", !!cod.error, cod.error?.message ?? "leu!");
+
+  const col = await ent.rpc("registrar_coleta", { p_pedido_id: pid, p_foto_url: "" });
+  ok("registrar coleta", col.data === "ok", JSON.stringify(col.data ?? col.error?.message));
+  const errado = await ent.rpc("registrar_entrega", { p_pedido_id: pid, p_foto_url: "", p_assinatura_url: "", p_codigo: "0000" });
+  ok("código errado recusado", errado.data === "codigo-invalido", JSON.stringify(errado.data ?? errado.error?.message));
+
+  // cliente final abre o rastreio (sem login) e vê o código
+  const { data: ras } = await cli.rpc("get_rastreio_publico", { p_token: p.tracking_token });
+  const r0 = Array.isArray(ras) ? ras[0] : ras;
+  const codigo = r0 && Object.entries(r0).find(([k]) => k.includes("codigo"))?.[1];
+  ok("rastreio público abre e mostra o código ao cliente", !!codigo, codigo ? "código visível" : JSON.stringify(Object.keys(r0 ?? {})));
+  const ent2 = await ent.rpc("registrar_entrega", { p_pedido_id: pid, p_foto_url: "", p_assinatura_url: "", p_codigo: String(codigo) });
+  ok("entrega com código certo", ent2.data === "ok", JSON.stringify(ent2.data ?? ent2.error?.message));
+  const replay = await ent.rpc("registrar_entrega", { p_pedido_id: pid, p_foto_url: "", p_assinatura_url: "", p_codigo: String(codigo) });
+  ok("replay da entrega recusado", replay.data !== "ok", JSON.stringify(replay.data ?? replay.error?.message));
+
+  await espera(3000);
+  // pedidos não está na publicação supabase_realtime (nunca esteve): a tela vive do polling de 5 s. Vira teste duro na Onda 2.
+  console.log(`AVISO · realtime postgres_changes → ${vistos.join(" → ") || "nenhum evento (tabela fora da publicação; tela usa polling 5 s)"}`);
+  await loja.removeChannel(ch);
+
+  const fin = (await db.query(`select (select saldo from entregadores where id = $2) saldo,
+      (select count(*) from pagamentos where pedido_id = $1 and metodo = 'carteira') pags,
+      (select cobranca_ativa from config where id = 1) cob`, [pid, eu.id])).rows[0];
+  const credito = +fin.saldo - +eu.saldo;
+  ok("entregador recebeu UMA vez", fin.cob ? +fin.pags === 1 && Math.abs(credito - +p.preco_entregador) < 0.01 : +fin.pags === 0,
+    `crédito R$ ${credito.toFixed(2)} · pagamentos ${fin.pags} · cobrança ${fin.cob ? "ligada" : "desligada"}`);
+  const gan = await ent.from("pedidos").select("preco_entregador,status,entregue_at").eq("id", pid);
+  ok("tela Ganhos lê a corrida entregue", !gan.error && gan.data?.[0]?.status === "entregue", gan.error?.message);
+} catch (e) {
+  if (e.message !== "login" && e.message !== "insert") { falhas++; console.log(`FALHA · o teste parou: ${e.message}`); }
+} finally {
+  // limpeza: só o que este teste criou
+  if (pid) await apagar("pedidos", "id", pid);
+  for (const uid of criados) {
+    for (const [t, c] of [["entregadores", "profile_id"], ["estabelecimentos", "profile_id"], ["profiles", "id"]]) await apagar(t, c, uid);
+    await apagar("auth.users", "id", uid);
+  }
+  const sobra = (await db.query("select (select count(*) from auth.users where email like $1) u, (select count(*) from pedidos where id = $2) p",
+    [`e2e.%.${TS}@%`, pid])).rows[0];
+  console.log(`
+# limpeza: ${criados.length} contas e o pedido apagados · sobrou no banco: ${sobra.u} contas, ${sobra.p} pedido`);
+  await db.end();
+  console.log(`# ${falhas === 0 ? "TUDO PASSOU" : falhas + " FALHA(S)"}`);
+  process.exit(falhas ? 1 : 0);
+}
