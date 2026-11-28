@@ -70,6 +70,15 @@ São 79 registros com muita sobreposição, porque várias frentes acharam o mes
   - `finalizar_saque`, `confirmar_recarga` e o registro de recarga agora são só do servidor (service_role).
 - **Correção do EST-04:** `net.*` não é alcançável pela API, porque o PostgREST só expõe `public` e `graphql_public` (PGRST106). O SSRF real fica no `salvar_webhook` (Onda 1). Também não dá para revogar o PUBLIC de `net.*` como `postgres`, porque o grant é do `supabase_admin`.
 
+- **28/11 · Onda 1 APLICADA** (migration `0072_onda1_blindagem.sql`, regressão `scripts/audit/ataques/onda1.mjs`).
+  - Pré-voo 62/62 com a migration. Controle no banco sem ela: 32 ataques abertos. Depois de aplicar: 62/62 no banco real e Onda 0 segue 25/25. Crons `succeeded`.
+  - "É sistema" agora = `current_user` (dono da função), não GUC: `app.via_registrar`, `sys_entregador` e `set_subconta` viraram inofensivas.
+  - Pedido: client não faz mais UPDATE (só RPC/admin). INSERT tem status/entregador/código forçados, preço recalculado no banco (extras 0..5/0..60, distância nunca abaixo da linha reta). Matriz de status só de avanço; entregue e cancelado são terminais (fim do replay, do estorno de entregue e do rascunho sem cobrança). Crédito do entregador idempotente por pedido. `codigo_entrega` e `codigo_tentativas` fora do SELECT do client.
+  - Entregador e loja: cadastro nasce zerado; UPDATE direto só deixa `cadastro → em_verificacao`; loja só o admin edita direto.
+  - Disputa: só parte do pedido, nasce aberta sem reembolso, 1 aberta por pedido, texto até 2000; reembolso até o líquido pago. Avaliação por token só em entregue e uma vez. Webhook só `https://` com domínio público.
+  - **Atenção para o futuro:** SELECT em `pedidos` é por coluna; coluna nova precisa de GRANT.
+  - Ficaram para depois: foto do comprovante restrita ao storage próprio (Onda 2, junto do bucket privado). A resposta de `criar_pedido_via_api` devolve o preço calculado antes do trigger, que só diverge se a integração mandar dados inválidos. Itens 2 (ledger) e 9 (antifraude de saque) do estudo vão para a Onda 3; o 7 (MFA do admin), para a Onda 2.
+
 ## Plano de correção
 
 **Onda 0 · contenção, sem tocar em código de app.** São 3 migrations pequenas, todas reversíveis:
