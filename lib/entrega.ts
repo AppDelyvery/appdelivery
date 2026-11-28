@@ -11,13 +11,14 @@ async function prep(foto: File | null): Promise<File | null> {
   return r.ok ? r.file : foto;
 }
 
-// Sobe o arquivo no bucket `comprovantes` e devolve a URL pública. null se falhar (bucket/policy).
+// Sobe o arquivo no bucket `comprovantes` (privado, só o entregador da corrida grava em <pedido>/) e devolve a
+// URL de referência — o banco só aceita essa forma (0073); quem vê abre por URL assinada.
 async function upload(pedidoId: string, file: Blob, tipo: string): Promise<string | null> {
   const sb = getBrowserSupabase();
   if (!sb) return null;
   const ext = file.type.includes("png") ? "png" : "jpg";
   const path = `${pedidoId}/${tipo}-${Date.now()}.${ext}`;
-  const { error } = await sb.storage.from("comprovantes").upload(path, file, { upsert: true, contentType: file.type || "image/jpeg" });
+  const { error } = await sb.storage.from("comprovantes").upload(path, file, { upsert: false, contentType: file.type || "image/jpeg" });
   if (error) return null;
   return sb.storage.from("comprovantes").getPublicUrl(path).data.publicUrl;
 }

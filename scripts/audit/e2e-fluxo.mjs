@@ -101,7 +101,21 @@ try {
   const cod = await ent.from("pedidos").select("codigo_entrega").eq("id", pid);
   ok("entregador NÃO lê o código", !!cod.error, cod.error?.message ?? "leu!");
 
-  const col = await ent.rpc("registrar_coleta", { p_pedido_id: pid, p_foto_url: "" });
+  // foto da coleta pela Storage API, como lib/entrega.ts (bucket privado desde a 0073)
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const path = `${pid}/coleta-${Date.now()}.png`;
+  const upE = await ent.storage.from("comprovantes").upload(path, png, { upsert: false, contentType: "image/png" });
+  ok("entregador sobe a foto da coleta (Storage API)", !upE.error, upE.error?.message);
+  const upL = await loja.storage.from("comprovantes").upload(`${pid}/forjada.png`, png, { contentType: "image/png" });
+  ok("loja NÃO consegue subir comprovante", !!upL.error, upL.error?.message ?? "subiu!");
+  const fotoUrl = ent.storage.from("comprovantes").getPublicUrl(path).data.publicUrl;
+  const pub = await fetch(fotoUrl);
+  ok("URL pública não abre a foto (bucket privado)", pub.status >= 400, `HTTP ${pub.status}`);
+  const assin = await loja.storage.from("comprovantes").createSignedUrl(path, 60);
+  const viu = assin.data?.signedUrl ? (await fetch(assin.data.signedUrl)).status : 0;
+  ok("loja do pedido abre a foto por URL assinada", viu === 200, `HTTP ${viu}`);
+
+  const col = await ent.rpc("registrar_coleta", { p_pedido_id: pid, p_foto_url: fotoUrl });
   ok("registrar coleta", col.data === "ok", JSON.stringify(col.data ?? col.error?.message));
   const errado = await ent.rpc("registrar_entrega", { p_pedido_id: pid, p_foto_url: "", p_assinatura_url: "", p_codigo: "0000" });
   ok("código errado recusado", errado.data === "codigo-invalido", JSON.stringify(errado.data ?? errado.error?.message));
@@ -133,7 +147,16 @@ try {
   if (e.message !== "login" && e.message !== "insert") { falhas++; console.log(`FALHA · o teste parou: ${e.message}`); }
 } finally {
   // limpeza: só o que este teste criou
-  if (pid) await apagar("pedidos", "id", pid);
+  if (pid) {
+    const fotos = (await db.query("select name from storage.objects where bucket_id = 'comprovantes' and name like $1", [`${pid}/%`])).rows;
+    // sem service_role não há delete pela Storage API; apaga a linha (o arquivo de 70 bytes fica órfão no S3)
+    await db.query("begin");
+    await db.query("set local storage.allow_delete_query = 'true'");
+    await db.query("delete from storage.objects where bucket_id = 'comprovantes' and name like $1", [`${pid}/%`]);
+    await db.query("commit");
+    console.log(`  · ${fotos.length} foto(s) de teste removidas do storage`);
+    await apagar("pedidos", "id", pid);
+  }
   for (const uid of criados) {
     for (const [t, c] of [["entregadores", "profile_id"], ["estabelecimentos", "profile_id"], ["profiles", "id"]]) await apagar(t, c, uid);
     await apagar("auth.users", "id", uid);

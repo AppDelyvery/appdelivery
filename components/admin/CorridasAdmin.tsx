@@ -239,9 +239,20 @@ function Drawer({ c, comp, onClose }: { c: Corrida; comp: Comprovante[]; onClose
 }
 
 // Imagem de comprovante com fallback — sem ícone de imagem quebrada se a URL falhar
-function ProvaImg({ src, alt }: { src: string; alt: string }) {
+// O bucket `comprovantes` é privado (0073): a URL gravada é só a referência; a imagem abre por URL assinada (10 min).
+function ProvaImg({ src: ref, alt }: { src: string; alt: string }) {
   const [erro, setErro] = useState(false);
-  if (erro)
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const path = ref.split("/comprovantes/")[1];
+    const sb = getBrowserSupabase();
+    if (!path || !sb) { setErro(true); return; }
+    sb.storage.from("comprovantes").createSignedUrl(decodeURIComponent(path), 600).then(({ data }) => {
+      if (data?.signedUrl) setSrc(data.signedUrl); else setErro(true);
+    });
+  }, [ref]);
+  if (!src && !erro) return null;
+  if (erro || !src)
     return (
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderRadius: 10, background: "var(--bg)", border: "1px dashed var(--line-2)", color: "var(--faint)", fontSize: 12, marginBottom: 6 }}>
         <Icon name="camera" /> {alt} indisponível
