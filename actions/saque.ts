@@ -1,6 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
+import { getAdminSupabase } from "@/lib/supabase/admin";
 import { hasAsaas } from "@/lib/integracoes";
 import { transferirPix, transferirParaWallet } from "@/lib/asaas";
 
@@ -23,6 +24,9 @@ export async function solicitarSaque(valor: number, chavePix: string): Promise<S
 
   const sb = await getServerSupabase();
   if (!sb) return { erro: "Sistema indisponível." };
+  // finalizar_saque é só do servidor desde a 0071 (o entregador estornava o próprio saque)
+  const admin = getAdminSupabase();
+  if (!admin) return { naoConfigurado: true };
 
   // política de saque (config) + se o entregador tem subconta (MEI) -> grátis
   const { data: cfg } = await sb
@@ -56,10 +60,10 @@ export async function solicitarSaque(valor: number, chavePix: string): Promise<S
     ? await transferirParaWallet({ walletId, valor: liquido, descricao: "Saque APPDELYVERY" })
     : await transferirPix({ chavePix: chave, valor: liquido, descricao: "Saque APPDELYVERY" });
   if (tr.id) {
-    await sb.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: "pago", p_transfer_id: tr.id });
+    await admin.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: "pago", p_transfer_id: tr.id });
     return { ok: true, taxa, liquido };
   }
   // falhou -> estorna o valor CHEIO de volta ao saldo
-  await sb.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: "falhou", p_transfer_id: null });
+  await admin.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: "falhou", p_transfer_id: null });
   return { erro: tr.erro ?? "Falha na transferência. Saldo devolvido." };
 }

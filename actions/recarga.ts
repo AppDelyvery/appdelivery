@@ -1,6 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
+import { getAdminSupabase } from "@/lib/supabase/admin";
 import { criarCobrancaPix } from "@/lib/asaas";
 
 export type RecargaResult =
@@ -22,12 +23,20 @@ export async function criarRecarga(valor: number): Promise<RecargaResult> {
   // resolve o negócio pelo papel (dono ou gerente) — operador não passa na RLS de recarga
   const { data: estId } = await sb.rpc("estab_do_usuario");
   if (!estId) return { erro: "Estabelecimento não encontrado." };
+  // o insert agora é service_role (bypassa RLS): a regra "só dono/gerente recarrega" vira checagem aqui
+  const { data: pleno } = await sb.rpc("estab_pleno");
+  if (!pleno) return { erro: "Só o dono ou o gerente pode recarregar a carteira." };
+
+  // registro só pelo servidor desde a 0071 (o client não insere mais em recargas).
+  // Checa ANTES de gerar o Pix pra nunca existir cobrança sem registro.
+  const admin = getAdminSupabase();
+  if (!admin) return { naoConfigurado: true };
 
   const cob = await criarCobrancaPix({ valor, descricao: "Recarga de carteira APPDELYVERY", externalRef: estId });
   if (!cob.configurado) return { naoConfigurado: true };
   if (cob.erro || !cob.id) return { erro: cob.erro ?? "Falha ao gerar o Pix." };
 
-  const { error } = await sb.from("recargas").insert({ estabelecimento_id: estId, valor, asaas_payment_id: cob.id });
+  const { error } = await admin.from("recargas").insert({ estabelecimento_id: estId, valor, asaas_payment_id: cob.id });
   if (error) return { erro: "Não consegui registrar a recarga." };
 
   return { ok: true, pixCopiaCola: cob.pixCopiaCola, qrBase64: cob.qrBase64 };

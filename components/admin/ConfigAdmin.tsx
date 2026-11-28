@@ -30,8 +30,12 @@ export default function ConfigAdmin() {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      const { data } = await sb.from("config").select("*").eq("id", 1).single();
-      if (data) setRow(data as Row);
+      // PIN mora em config_privada (só admin lê) desde a 0071; o resto é a config pública
+      const [{ data }, { data: priv }] = await Promise.all([
+        sb.from("config").select("*").eq("id", 1).single(),
+        sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle(),
+      ]);
+      if (data) setRow({ ...(data as Row), pin_supervisor: priv?.pin_supervisor ?? null });
     })();
   }, []);
 
@@ -43,9 +47,15 @@ export default function ConfigAdmin() {
     setMsg(null);
     setSalvando(true);
     const sb = getBrowserSupabase();
-    const { error } = await sb!.from("config").update({ ...row, updated_at: new Date().toISOString() }).eq("id", 1);
+    const { pin_supervisor, ...publica } = row;
+    const agora = new Date().toISOString();
+    const { error } = await sb!.from("config").update({ ...publica, updated_at: agora }).eq("id", 1);
+    const { error: errPin } = await sb!
+      .from("config_privada")
+      .update({ pin_supervisor: pin_supervisor || null, updated_at: agora })
+      .eq("id", 1);
     setSalvando(false);
-    setMsg(error ? "Falha ao salvar — você precisa ser admin." : "Configurações salvas.");
+    setMsg(error || errPin ? "Falha ao salvar — você precisa ser admin." : "Configurações salvas.");
   };
 
   if (!row)

@@ -49,6 +49,11 @@ function mapRow(r: Record<string, unknown> | null): Config {
 // Lê a config (id=1). Aceita client de browser ou de server. Default se não houver.
 export async function getConfig(sb: SupabaseClient | null): Promise<Config> {
   if (!sb) return CONFIG_DEFAULT;
-  const { data } = await sb.from("config").select("*").eq("id", 1).single();
-  return mapRow(data as Record<string, unknown> | null);
+  // PIN mora em config_privada desde a 0071 (só admin lê; para os demais volta vazio → pin null)
+  const [{ data }, { data: priv }] = await Promise.all([
+    sb.from("config").select("*").eq("id", 1).single(),
+    sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle(),
+  ]);
+  const r = data as Record<string, unknown> | null;
+  return mapRow(r ? { ...r, pin_supervisor: priv?.pin_supervisor ?? null } : null);
 }
