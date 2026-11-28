@@ -9,14 +9,15 @@ import type { LngLat } from "./rota";
 // Sem Supabase conectado, todos os hooks viram no-op → a UI cai no fallback de simulação.
 // Vira real e testável no instante que NEXT_PUBLIC_SUPABASE_URL/ANON_KEY existirem.
 
-// Entregador: emite a própria posição no canal pedido:{id} (Broadcast efêmero — não grava ping).
+// Entregador: emite a própria posição no canal PRIVADO pedido:{token} (Broadcast efêmero — não grava ping).
+// Privado desde a 0075: só o entregador da corrida emite; ouve quem tem o link, só com a corrida em andamento.
 export function useEnviarPosicao(pedidoId: string | null) {
   const chRef = useRef<RealtimeChannel | null>(null);
 
   useEffect(() => {
     const sb = getBrowserSupabase();
     if (!sb || !pedidoId) return;
-    const ch = sb.channel(`pedido:${pedidoId}`, { config: { broadcast: { self: false } } });
+    const ch = sb.channel(`pedido:${pedidoId}`, { config: { private: true, broadcast: { self: false } } });
     ch.subscribe();
     chRef.current = ch;
     return () => {
@@ -38,7 +39,7 @@ export function usePosicaoAoVivo(pedidoId: string | null): LngLat | null {
     const sb = getBrowserSupabase();
     if (!sb || !pedidoId) return;
     const ch = sb
-      .channel(`pedido:${pedidoId}`)
+      .channel(`pedido:${pedidoId}`, { config: { private: true } })
       .on("broadcast", { event: "pos" }, (msg) => {
         const p = msg.payload as { lng?: number; lat?: number };
         if (typeof p?.lng === "number" && typeof p?.lat === "number") setPos([p.lng, p.lat]);

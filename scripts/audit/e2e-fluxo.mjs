@@ -101,6 +101,31 @@ try {
   const cod = await ent.from("pedidos").select("codigo_entrega").eq("id", pid);
   ok("entregador NÃO lê o código", !!cod.error, cod.error?.message ?? "leu!");
 
+  // GPS ao vivo: canal privado pedido:{token} (0075 + lib/realtime.ts)
+  {
+    const topic = `pedido:${p2.tracking_token}`;
+    const atk = novo();
+    const abrir = (cl, privado) => new Promise((res) => {
+      const got = [];
+      const ch = cl.channel(topic, { config: { private: privado, broadcast: { self: false } } })
+        .on("broadcast", { event: "pos" }, (msg) => got.push(msg.payload));
+      const t = setTimeout(() => res({ ch, got, st: "sem-resposta" }), 12000);
+      ch.subscribe((st) => { if (st !== "CLOSED") { clearTimeout(t); res({ ch, got, st }); } });
+    });
+    const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+    const cE = await abrir(ent, true), cL = await abrir(loja, true), cC = await abrir(cli, true), cA = await abrir(atk, false);
+    ok("entregador, loja e cliente entram no canal privado", [cE, cL, cC].every((x) => x.st === "SUBSCRIBED"), [cE, cL, cC].map((x) => x.st).join(","));
+    await cE.ch.send({ type: "broadcast", event: "pos", payload: { lng: -48.3301, lat: -10.1801, de: "entregador" } });
+    await espera(2500);
+    ok("posição do entregador chega na loja e no cliente", cL.got.some((p) => p.de === "entregador") && cC.got.some((p) => p.de === "entregador"), `loja ${cL.got.length} · cliente ${cC.got.length}`);
+    ok("canal público do mesmo tópico não escuta o GPS", !cA.got.some((p) => p.de === "entregador"), `atacante ouviu ${cA.got.length}`);
+    await cC.ch.send({ type: "broadcast", event: "pos", payload: { lng: 0, lat: 0, de: "cliente-forjado" } });
+    await cA.ch.send({ type: "broadcast", event: "pos", payload: { lng: 0, lat: 0, de: "publico-forjado" } });
+    await espera(2500);
+    ok("posição forjada (cliente no privado / atacante no público) não chega na loja", !cL.got.some((p) => /forjado/.test(p.de)), cL.got.map((p) => p.de).join(","));
+    for (const cl of [ent, loja, cli, atk]) await cl.removeAllChannels();
+  }
+
   // foto da coleta pela Storage API, como lib/entrega.ts (bucket privado desde a 0073)
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
   const path = `${pid}/coleta-${Date.now()}.png`;
@@ -129,6 +154,12 @@ try {
   ok("entrega com código certo", ent2.data === "ok", JSON.stringify(ent2.data ?? ent2.error?.message));
   const replay = await ent.rpc("registrar_entrega", { p_pedido_id: pid, p_foto_url: "", p_assinatura_url: "", p_codigo: String(codigo) });
   ok("replay da entrega recusado", replay.data !== "ok", JSON.stringify(replay.data ?? replay.error?.message));
+  const fimGps = await new Promise((res) => {
+    const ch = novo().channel(`pedido:${p2.tracking_token}`, { config: { private: true } });
+    const t = setTimeout(() => res("sem-resposta"), 12000);
+    ch.subscribe((st) => { if (st !== "CLOSED") { clearTimeout(t); res(st); } });
+  });
+  ok("corrida entregue: link não entra mais no canal do GPS", fimGps !== "SUBSCRIBED", fimGps);
 
   await espera(3000);
   // pedidos não está na publicação supabase_realtime (nunca esteve): a tela vive do polling de 5 s. Vira teste duro na Onda 2.
