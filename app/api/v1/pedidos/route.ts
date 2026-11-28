@@ -72,7 +72,8 @@ export async function POST(req: Request) {
     const m = error.message || "";
     if (m.includes("chave invalida")) return erro(401, "Chave de API inválida ou revogada.");
     if (m.includes("suspenso")) return erro(403, "Estabelecimento suspenso.");
-    return erro(500, m);
+    console.error("[api/v1]", error.code, error.message);
+    return erro(500, "Erro interno. Tente de novo em instantes.");
   }
 
   const r = data as { pedido_id: string; tracking_token: string; preco_total: number; vehicle_type: string };

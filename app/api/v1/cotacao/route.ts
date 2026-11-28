@@ -42,7 +42,8 @@ export async function POST(req: Request) {
   const { data, error } = await sb.rpc("cotar_via_api", { p_key: chave, p_dist: distancia_km });
   if (error) {
     if ((error.message || "").includes("chave invalida")) return erro(401, "Chave de API inválida.");
-    return erro(500, error.message);
+    console.error("[api/v1]", error.code, error.message);
+    return erro(500, "Erro interno. Tente de novo em instantes.");
   }
 
   const c = data as { distancia_km: number; moto: { total: number }; carro: { total: number }; van: { total: number } };
