@@ -695,6 +695,7 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
           <div className="e99-chips">
             <span className="e99-chip go"><Icon name="shield" /> Antecedentes OK</span>
             <span className="e99-chip go"><Icon name="checkThin" /> CNH válida</span>
+            <span className="e99-chip go"><Icon name="checkThin" /> Identidade</span>
           </div>
         </>
       ) : usarReal || running || !done ? (

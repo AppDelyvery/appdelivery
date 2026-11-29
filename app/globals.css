@@ -989,3 +989,10 @@ tr:hover td { background: var(--bg); }
   .tn99-logo .name { font-size: 14px; }
 }
 @media (max-width: 1023px) { .tn99-dir .topbar-email { display: none; } }
+/* rastreio no celular: coluna normal com o mapa primeiro. O column-reverse abria a página rolada até o fim
+   (início de rolagem fica embaixo) e prendia o cartão do topo por cima do texto. */
+@media (max-width: 1023px) {
+  .content.rs99 { flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
+  .content.rs99 > #map { order: -1; flex-shrink: 0; }
+  .content.rs99 > .panel { flex-shrink: 0; }
+}
