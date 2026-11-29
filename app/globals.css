@@ -582,6 +582,16 @@ tr:hover td { background: var(--bg); }
 .e99-temas { position: absolute; right: 62px; bottom: 0; z-index: 9; background: #fff; border-radius: 16px; box-shadow: var(--shadow-f); padding: 6px; }
 .e99-temas button { display: flex; width: 150px; height: 44px; align-items: center; padding: 0 12px; border: 0; background: none; border-radius: 11px; font: inherit; font-weight: 700; font-size: 14px; color: var(--ink); cursor: pointer; }
 .e99-temas button.on { background: var(--brand-light); color: var(--brand); }
+.e99-lista { margin: 0 12px 10px; background: #fff; border-radius: 18px; box-shadow: var(--shadow-f); padding: 12px 14px; max-height: 42vh; overflow-y: auto; }
+.e99-lista .h { font-weight: 800; font-size: 13.5px; color: var(--ink); display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.e99-lista .h .n { background: var(--go-bg); color: var(--go); border-radius: 8px; padding: 1px 8px; font-size: 12px; }
+.e99-lista .it { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line, #eef0f4); }
+.e99-lista .it:first-of-type { border-top: 0; }
+.e99-lista .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.e99-lista .tx b { font-size: 16px; color: var(--ink); }
+.e99-lista .tx span { font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.e99-lista .tx .s { color: var(--muted); font-size: 12px; }
+.e99-lista .btn { flex-shrink: 0; min-height: 40px; padding: 0 16px; }
 .e99-st { margin: 0 12px 10px; background: #fff; border-radius: 18px; box-shadow: var(--shadow-f); padding: 12px 14px; display: flex; gap: 11px; align-items: center; }
 .e99-st .d { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex-shrink: 0; background: var(--go-bg); color: var(--go); }
 .e99-st .d svg { width: 18px; height: 18px; }

@@ -20,21 +20,32 @@ export type OfertaAtual = {
   entrega_lng: number | null;
   distancia_km: number | null;
   duracao_min: number | null;
+  duracao_s?: number; // duração real da oferta (cascata 0086: 20 s exclusiva, 30 s em paralelo)
 };
 
 export function useMinhaOferta(online: boolean) {
   const [oferta, setOferta] = useState<OfertaAtual | null>(null);
+  // a oferta sumiu porque outro entregador aceitou antes (minha_oferta_atual → {perdida: true})
+  const [perdida, setPerdida] = useState(false);
 
   const carregar = useCallback(async () => {
     const sb = getBrowserSupabase();
     if (!sb) return;
     const { data } = await sb.rpc("minha_oferta_atual");
-    setOferta((data ?? null) as OfertaAtual | null);
+    const d = (data ?? null) as (OfertaAtual & { perdida?: boolean }) | null;
+    if (d && d.oferta_id) {
+      setOferta(d);
+      setPerdida(false);
+    } else {
+      setOferta(null);
+      setPerdida(!!d?.perdida);
+    }
   }, []);
 
   useEffect(() => {
     if (!online) {
       setOferta(null);
+      setPerdida(false);
       return;
     }
     carregar();
@@ -64,5 +75,5 @@ export function useMinhaOferta(online: boolean) {
     [carregar],
   );
 
-  return { oferta, aceitar, recusar };
+  return { oferta, perdida, aceitar, recusar };
 }

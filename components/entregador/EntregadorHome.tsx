@@ -13,6 +13,7 @@ import { useStatusSistema } from "@/lib/statusSistema";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { useGeolocation } from "@/lib/useGeolocation";
 import { useMinhaOferta } from "@/lib/oferta";
+import { useCorridasDisponiveis } from "@/lib/corridas";
 import { useDisponibilidade, useAtualizarPosicao } from "@/lib/disponibilidade";
 import { useWakeLock } from "@/lib/useWakeLock";
 import { useEntregador } from "./EntregadorContext";
@@ -38,7 +39,10 @@ export default function EntregadorHome() {
   const { online, pausado, busy, erro, alternar, pausar } = useDisponibilidade();
   useAtualizarPosicao(online, gps);
   useWakeLock(true);
-  const { oferta, aceitar, recusar } = useMinhaOferta(online);
+  const { oferta, perdida, aceitar, recusar } = useMinhaOferta(online);
+  // lista aberta (estágio 3 da cascata): só busca quando está online e sem oferta na tela
+  const { corridas, aceitar: pegarCorrida } = useCorridasDisponiveis(online && !oferta);
+  const [pegando, setPegando] = useState<string | null>(null);
   const status = useStatusSistema(online, gps);
   const { oculto, alternar: alternarOculto } = useOcultarValores();
   const fmt = (v: number) => (oculto ? "R$ ••••" : money(v));
@@ -143,7 +147,7 @@ export default function EntregadorHome() {
       setView("coleta");
       return true;
     } else if (r === "expirada") setMsg("Essa oferta expirou.");
-    else if (r === "indisponivel") setMsg("Outro entregador pegou primeiro.");
+    else if (r === "indisponivel" || r === "ja-aceita") setMsg("Corrida já aceita por outro entregador.");
     else if (r === "nao-aprovado") setMsg("Seu cadastro ainda não foi aprovado.");
     else if (r === "ocupado") setMsg("Finalize a corrida atual antes de aceitar outra.");
     else if (r === "veiculo-incompativel") setMsg("Essa corrida é para outro tipo de veículo.");
@@ -151,6 +155,27 @@ export default function EntregadorHome() {
     else if (r === "sem-gps") setMsg("Sem localização recente. Ative o GPS e tente de novo.");
     else setMsg("Não foi possível aceitar agora.");
     return false; // SlideConfirm volta ao início
+  };
+
+  // oferta que some da tela porque outro entregador aceitou antes
+  useEffect(() => {
+    if (perdida) setMsg("Corrida já aceita por outro entregador.");
+  }, [perdida]);
+
+  const onPegar = async (pedidoId: string) => {
+    setMsg(null);
+    setPegando(pedidoId);
+    const r = await pegarCorrida(pedidoId);
+    setPegando(null);
+    if (r === "ok") {
+      setPedidoId(pedidoId);
+      setView("coleta");
+    } else if (r === "ja-aceita" || r === "indisponivel") setMsg("Corrida já aceita por outro entregador.");
+    else if (r === "em-oferta") setMsg("Essa corrida ainda está em oferta para outro entregador.");
+    else if (r === "longe-da-coleta") setMsg("Você está longe demais da coleta para essa corrida.");
+    else if (r === "sem-gps") setMsg("Sem localização recente. Ative o GPS e tente de novo.");
+    else if (r === "ocupado") setMsg("Finalize a corrida atual antes de pegar outra.");
+    else setMsg("Não foi possível pegar essa corrida agora.");
   };
 
   const conectar = () => { liberarAudio(); registerPush(); alternar(true, gps); };
@@ -219,7 +244,7 @@ export default function EntregadorHome() {
       {temOferta && oferta ? (
         (() => {
           const dc = ateColeta(oferta.coleta_lat, oferta.coleta_lng);
-          const frac = Math.max(0, Math.min(1, segRestantes / 30));
+          const frac = Math.max(0, Math.min(1, segRestantes / (oferta.duracao_s || 30)));
           const trecho = [oferta.distancia_km ? `${km1(oferta.distancia_km)} km` : null, oferta.duracao_min ? `${oferta.duracao_min} min` : null].filter(Boolean).join(" · ");
           return (
             <div className="e99-ofbase">
@@ -271,6 +296,27 @@ export default function EntregadorHome() {
           {(erro || msg) && <div className="e99-erro">{erro ?? msg}</div>}
 
           {online ? (
+            <>
+            {corridas.length > 0 && (
+              <div className="e99-lista" aria-label="Corridas abertas perto de você">
+                <div className="h">Corridas abertas perto de você <span className="n">{corridas.length}</span></div>
+                {corridas.slice(0, 4).map((cr) => {
+                  const dc = ateColeta(cr.coleta_lat, cr.coleta_lng);
+                  return (
+                    <div key={cr.id} className="it">
+                      <div className="tx">
+                        <b>{fmt(cr.preco_entregador ?? 0)}</b>
+                        <span>{cr.coleta_endereco}</span>
+                        <span className="s">{[dc != null ? `${km1(dc)} km de você` : null, cr.distancia_km ? `entrega ${km1(cr.distancia_km)} km` : null].filter(Boolean).join(" · ")}</span>
+                      </div>
+                      <button className="btn btn-primary" disabled={pegando != null} onClick={() => onPegar(cr.id)}>
+                        {pegando === cr.id ? "Pegando..." : "Pegar"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className={`e99-st ${status.nivel}`}>
               <span className="d">{status.nivel === "conectado" ? (pausado ? <Icon name="clock" /> : <span className="e99-radar" />) : <Icon name="alert" />}</span>
               <div>
@@ -294,6 +340,7 @@ export default function EntregadorHome() {
                 {pausado ? "Retomar" : "Pausar"}
               </button>
             </div>
+            </>
           ) : (
             <div className="e99-pend">
               <button className="e99-grab" onClick={() => setPendAberta((v) => !v)} aria-label={pendAberta ? "Recolher" : "Expandir"}><i /></button>

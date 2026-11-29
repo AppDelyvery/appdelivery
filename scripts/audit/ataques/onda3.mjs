@@ -105,6 +105,8 @@ try {
   await c.query("update config set sla_buscando_cancel_min = 0 where id = 1");
 
   const pA = await novoPedido(), pB = await novoPedido(), pC = await novoPedido();
+  // 0086 (cascata): a lista aberta só vale no estágio 3 → joga o relógio da cascata pra trás (sem a 0086 a coluna não existe e nada muda)
+  for (const p of [pA, pB, pC]) await pg_("update pedidos set buscando_desde = now() - interval '1 hour' where id = $1", [p]);
   const off = await como(ent.profile_id, "select aceitar_corrida($1)", [pA]);
   ok("entregador offline não pega corrida da lista", off.v === "offline", off.v ?? off.erro);
   await c.query("update entregadores set is_online = true, ultima_posicao_at = now() - interval '20 minutes' where id = $1", [ent.id]);

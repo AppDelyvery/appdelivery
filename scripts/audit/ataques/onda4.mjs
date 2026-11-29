@@ -296,8 +296,11 @@ try {
     const id = (await q1(`insert into pedidos (estabelecimento_id, status, coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng,
         vehicle_type, distancia_km) values ($1,'buscando','a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2) returning id`, [est.id])).id;
     await c.query("delete from ofertas where pedido_id = $1", [id]);
+    // 0086: lista aberta só no estágio 3 (relógio pra trás) e raio da lista travado em 5 km (sem a 0086 não muda nada)
+    await pg_("update pedidos set buscando_desde = now() - interval '1 hour' where id = $1", [id]);
     return id;
   };
+  await pg_("update config set cascata_raio_degraus = '{5000,5000,5000}', cascata_raio_passo_s = 3600 where id = 1");
   const oferta = async (pid) => (await q1("insert into ofertas (pedido_id, entregador_id, expira_at) values ($1, $2, now() + interval '30 seconds') returning id", [pid, ent.id])).id;
   // 1° de longitude em -10° ≈ 109,5 km
   await posiciona(-48.33 - 0.165);  // ~18 km
