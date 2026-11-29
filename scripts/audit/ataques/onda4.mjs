@@ -1,16 +1,16 @@
 // Suíte da Onda 4 (preparo 30/11 · 0081+) · documento, pausa de oferta, espera na coleta, papéis e raio.
 // Banco REAL, SEMPRE ROLLBACK.
-//   node scripts/audit/ataques/onda4.mjs --com-migration → aplica 0081..0085 dentro da transação (pré-voo)
+//   node scripts/audit/ataques/onda4.mjs --com-migration → aplica 0081..0084 dentro da transação (pré-voo)
 //   node scripts/audit/ataques/onda4.mjs                  → sem migration: os ATAQUES devem FALHAR (prova de que o furo existe)
 //   PRE_MIG=<arquivo>                                     → aplica mais uma migration futura por cima
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import pg from "pg";
 const env = readFileSync(new URL("../../../.env.local", import.meta.url), "utf8");
 const m = (env.match(/DATABASE_URL=(.+)/) || [])[1]?.trim().match(/^postgres(?:ql)?:\/\/([^:]+):(.*)@([^:/]+):(\d+)\/(.+)$/);
 const c = new pg.Client({ user: m[1], password: m[2], host: m[3], port: +m[4], database: m[5], ssl: { rejectUnauthorized: false } });
 await c.connect();
 const comMigration = process.argv.includes("--com-migration");
-const MIGS = ["0081_cpf_cnpj_digito.sql", "0082_pausar_ofertas.sql", "0083_espera_na_coleta.sql", "0084_operador_sem_dinheiro_e_raio.sql", "0085_cron_processar_ofertas.sql"];
+const MIGS = ["0081_cpf_cnpj_digito.sql", "0082_pausar_ofertas.sql", "0083_espera_na_coleta.sql", "0084_operador_sem_dinheiro_e_raio.sql"];
 let falhas = 0;
 const ok = (n, cond, d = "") => { if (!cond) falhas++; console.log(`${cond ? "PASSA" : "FALHA"} · ${n}${d !== "" ? " → " + d : ""}`); };
 const q1 = async (sql, p) => (await c.query(sql, p)).rows[0] ?? {};
@@ -320,6 +320,33 @@ try {
   r = await tenta(ent.profile_id, "select aceitar_oferta($1) r", [of]);
   ok("oferta do fallback a ~8 km (fora do raio, dentro do teto) é aceita", r.v === "ok", r.v ?? curto(r.erro));
   ok("config.raio_aceite_max_m existe (15 km)", temRaio);
+  });
+
+  await secao(async () => {
+  // ───────────────────────── item 5 · cron versionado ─────────────────────────
+  // Todo job do pg_cron que roda no banco tem que estar num cron.schedule de migration, com o mesmo
+  // horário e comando. Pega job criado na mão pelo painel (como o processar-ofertas era até a 0078).
+  console.log("\n## Item 5 · todo job do pg_cron está versionado em migration");
+  const dir = new URL("../../../supabase/migrations/", import.meta.url);
+  const norm = (s) => String(s).replace(/\s+/g, " ").trim();
+  const declarados = new Map(); // nome → {schedule, command} da ÚLTIMA migration que agenda
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) {
+    const s = readFileSync(new URL(f, dir), "utf8").split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+    const re = /cron\.schedule\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*(?:\$\$([\s\S]*?)\$\$|'((?:[^']|'')*)')\s*\)/g;
+    let x; while ((x = re.exec(s))) declarados.set(x[1], { schedule: x[2], command: norm(x[3] ?? x[4].replace(/''/g, "'")), f });
+  }
+  const jobs = (await c.query("select jobname, schedule, command, active from cron.job order by jobid")).rows;
+  for (const j of jobs) {
+    const d = declarados.get(j.jobname);
+    ok(`cron '${j.jobname}' (${j.schedule}) está numa migration igual ao banco`,
+      !!d && d.schedule === j.schedule && d.command === norm(j.command), d ? `${d.f} · ${d.schedule} · ${d.command.slice(0, 60)}` : "não versionado");
+  }
+  // prova de que a checagem pega drift: job criado "na mão" dentro da transação (some no ROLLBACK)
+  await c.query("select cron.schedule('job-na-mao-teste', '0 4 * * *', 'select 1')");
+  const naMao = (await c.query("select jobname from cron.job where jobname = 'job-na-mao-teste'")).rows.length === 1;
+  ok("checagem detecta job criado fora de migration (job-na-mao-teste)", naMao && !declarados.has("job-na-mao-teste"));
+  await c.query("select cron.unschedule('job-na-mao-teste')");
+  ok("processar-ofertas roda a cada 15 s e está ativo", jobs.some((j) => j.jobname === "processar-ofertas" && j.schedule === "15 seconds" && j.active));
   });
 
   // ITENS-SEGUINTES
