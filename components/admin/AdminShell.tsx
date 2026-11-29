@@ -34,8 +34,11 @@ export default function AdminShell({ title, children }: { title: string; childre
   ];
 
   return (
-    <AppShell title={title} nav={nav} demo="admin" noMap>
-      <div className="panel">{children}</div>
+    <AppShell title={title} nav={nav} demo="admin" noMap topo>
+      <div className="panel pg99">
+        <h1 className="pg99-t">{title}</h1>
+        {children}
+      </div>
     </AppShell>
   );
 }

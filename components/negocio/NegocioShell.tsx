@@ -60,8 +60,11 @@ export default function NegocioShell({ title, children }: { title: string; child
   ];
 
   return (
-    <AppShell title={title} nav={nav} demo="negocio" noMap>
-      <div className="panel">{children}</div>
+    <AppShell title={title} nav={nav} demo="negocio" noMap topo>
+      <div className="panel pg99">
+        <h1 className="pg99-t">{title}</h1>
+        {children}
+      </div>
     </AppShell>
   );
 }

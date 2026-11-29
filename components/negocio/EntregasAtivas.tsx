@@ -16,10 +16,14 @@ const LABEL: Record<string, string> = {
   buscando: "Procurando entregador", aceito: "Entregador a caminho da coleta",
   a_caminho_coleta: "A caminho da coleta", coletado: "Coletado", a_caminho_entrega: "A caminho da entrega",
 };
-const COR: Record<string, string> = {
-  buscando: "var(--muted)", aceito: "var(--brand)", a_caminho_coleta: "var(--brand)",
-  coletado: "#a86b00", a_caminho_entrega: "var(--go)",
+
+const PILL: Record<string, string> = {
+  buscando: "pend", aceito: "live", a_caminho_coleta: "live", coletado: "coletado", a_caminho_entrega: "ok",
 };
+function iniciais(nome: string) {
+  const p = nome.trim().split(/\s+/).filter(Boolean);
+  return ((p[0]?.[0] ?? "") + (p.length > 1 ? p[p.length - 1][0] : "")).toUpperCase() || "?";
+}
 
 function haMin(iso: string): string {
   const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -44,42 +48,40 @@ export default function EntregasAtivas() {
 
   return (
     <NegocioShell title="Entregas ativas">
-      <div className="card-h" style={{ marginBottom: 10 }}>
-        <Icon name="moto" />
-        <h3>Em andamento agora</h3>
-        {itens && <span className="right">{itens.length}</span>}
+      <div className="pg99-cab">
+        <p className="pg99-sub">Em andamento agora{itens ? ` · ${itens.length}` : ""}</p>
+        <Link href="/negocio/novo-pedido" className="btn btn-primary pg99-acao">
+          <Icon name="pkg" /> Nova entrega
+        </Link>
       </div>
 
       {itens == null ? (
-        <div className="card" style={{ textAlign: "center", color: "var(--muted)", padding: 20 }}>Carregando…</div>
+        <div className="card ea99-vazio">Carregando…</div>
       ) : itens.length === 0 ? (
-        <div className="card" style={{ textAlign: "center", color: "var(--muted)", padding: "26px 16px" }}>
-          <Icon name="pkg" />
-          <p style={{ margin: "8px 0 0", fontWeight: 600, fontSize: 13.5 }}>Nenhuma entrega ativa no momento.</p>
-          <Link href="/negocio/novo-pedido" className="btn btn-primary" style={{ width: "auto", padding: "9px 16px", fontSize: 13, marginTop: 12 }}>
-            <Icon name="send" /> Nova entrega
-          </Link>
+        <div className="card ea99-vazio">
+          <span className="i"><Icon name="pkg" /></span>
+          <p>Nenhuma entrega ativa no momento.</p>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="ea99-lista">
           {itens.map((e) => (
-            <div key={e.id} className="card" style={{ padding: 14 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span style={{ fontWeight: 800, fontSize: 12.5, color: COR[e.status] ?? "var(--ink)" }}>
-                  {LABEL[e.status] ?? e.status}
-                </span>
-                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>#{e.id.slice(0, 8)} · {haMin(e.created_at)}</span>
+            <div key={e.id} className="card ea99">
+              <div className="ea99-l1">
+                <span className={`pill99 ${PILL[e.status] ?? "neutro"}`}>{LABEL[e.status] ?? e.status}</span>
+                <span className="ea99-id">#{e.id.slice(0, 8)} · {haMin(e.created_at)}</span>
               </div>
-              <div className="route-pts" style={{ margin: "9px 0 6px" }}>
-                <div className="rpt"><div className="pin o" /><div className="txt"><div className="a" style={{ fontSize: 12.5 }}>{e.coleta}</div><div className="b">coleta</div></div></div>
-                <div className="rpt"><div className="pin d" /><div className="txt"><div className="a" style={{ fontSize: 12.5 }}>{e.entrega}</div><div className="b">entrega</div></div></div>
+              <div className="e99-rpts ea99-pts">
+                <div className="p"><span className="m" /><div><div className="a">{e.coleta}</div><div className="s">coleta</div></div></div>
+                <div className="p"><span className="m d" /><div><div className="a">{e.entrega}</div><div className="s">entrega</div></div></div>
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12, color: "var(--muted)", fontWeight: 600 }}>
-                  {e.entregador ? `${e.entregador} · ` : ""}{e.preco != null ? money(e.preco) : ""}
-                </span>
-                <a href={`/rastreio/${e.token}`} target="_blank" rel="noreferrer" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--brand)" }}>
-                  <Icon name="pin" /> Acompanhar
+              <div className="ea99-pe">
+                {e.entregador ? <span className="c99-av">{iniciais(e.entregador)}</span> : <span className="c99-av"><Icon name="spinner" /></span>}
+                <div className="ea99-quem">
+                  <b>{e.entregador ?? "Procurando entregador"}</b>
+                  {e.preco != null && <span className="nw">{money(e.preco)}</span>}
+                </div>
+                <a href={`/rastreio/${e.token}`} target="_blank" rel="noreferrer" className="btn btn-primary ea99-btn">
+                  Acompanhar
                 </a>
               </div>
             </div>

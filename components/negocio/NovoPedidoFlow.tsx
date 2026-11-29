@@ -135,7 +135,7 @@ export default function NovoPedidoFlow() {
   const topo = topoAcompanhamento(view, statusReal);
 
   return (
-    <AppShell title={TITLES[view]} nav={nav} demo="negocio">
+    <AppShell title={TITLES[view]} nav={nav} demo="negocio" topo>
       {toastStatus && (
         <div className="status-toast"><Icon name="checkThin" /> {toastStatus}</div>
       )}
