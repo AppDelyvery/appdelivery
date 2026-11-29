@@ -31,6 +31,12 @@ export async function POST(req: Request) {
   const eLng = num(body.entrega_lng), eLat = num(body.entrega_lat);
   if ([cLng, cLat, eLng, eLat].some((n) => !Number.isFinite(n))) return erro(400, "Coordenadas inválidas (coleta_lat/lng, entrega_lat/lng).");
 
+  // chave validada (e contada) ANTES de gastar Mapbox · 0077
+  const sbPre = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "");
+  const pre = await sbPre.rpc("checar_chave_api", { p_key: chave });
+  if (pre.error) return (pre.error.message || "").includes("limite") ? erro(429, "Muitas requisições. Aguarde 1 minuto.") : erro(500, "Erro interno. Tente de novo em instantes.");
+  if (pre.data !== true) return erro(401, "Chave de API inválida.");
+
   const rota = await fetchDirections([cLng, cLat], [eLng, eLat]);
   const distancia_km = rota ? rota.distKm : +(geoDist([cLng, cLat], [eLng, eLat]) / 1000).toFixed(2);
 
@@ -42,6 +48,7 @@ export async function POST(req: Request) {
   const { data, error } = await sb.rpc("cotar_via_api", { p_key: chave, p_dist: distancia_km });
   if (error) {
     if ((error.message || "").includes("chave invalida")) return erro(401, "Chave de API inválida.");
+    if ((error.message || "").includes("limite")) return erro(429, "Muitas requisições. Aguarde 1 minuto.");
     console.error("[api/v1]", error.code, error.message);
     return erro(500, "Erro interno. Tente de novo em instantes.");
   }

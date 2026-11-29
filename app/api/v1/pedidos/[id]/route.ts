@@ -26,6 +26,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const m = error.message || "";
     if (m.includes("chave invalida")) return erro(401, "Chave inválida.");
     if (m.includes("nao encontrado")) return erro(404, "Pedido não encontrado.");
+    if (m.includes("limite")) return erro(429, "Muitas requisições. Aguarde 1 minuto.");
     console.error("[api/v1]", error.code, error.message);
     return erro(500, "Erro interno. Tente de novo em instantes.");
   }
