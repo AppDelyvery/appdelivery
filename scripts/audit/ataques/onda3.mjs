@@ -37,6 +37,7 @@ try {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0078_onda3_dinheiro_despacho.sql", import.meta.url), "utf8"));
     console.log("# 0078 aplicada DENTRO da transação\n");
   }
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   const est = await q1(`select e.id, e.profile_id from estabelecimentos e where e.ativo and e.profile_id is not null
      and not exists (select 1 from entregadores x where x.profile_id = e.profile_id) order by e.created_at limit 1`);
   const est2 = await q1("select id from estabelecimentos where id <> $1 order by created_at limit 1", [est.id]);
@@ -109,7 +110,7 @@ try {
   await c.query("update entregadores set is_online = true, ultima_posicao_at = now() - interval '20 minutes' where id = $1", [ent.id]);
   const sg = await como(ent.profile_id, "select aceitar_corrida($1)", [pA]);
   ok("online mas com GPS parado há 20 min não pega", sg.v === "sem-gps", sg.v ?? sg.erro);
-  await c.query("update entregadores set ultima_posicao_at = now() where id = $1", [ent.id]);
+  await c.query("update entregadores set ultima_posicao_at = now(), posicao = st_setsrid(st_makepoint(-48.3301, -10.1801), 4326)::geography where id = $1", [ent.id]);
   const ac = await como(ent.profile_id, "select aceitar_corrida($1)", [pA]);
   ok("online com GPS vivo pega a corrida", ac.v === "ok", ac.v ?? ac.erro);
   const oc = await como(ent.profile_id, "select aceitar_corrida($1)", [pB]);
