@@ -47,18 +47,85 @@ begin
   if p.status not in ('aceito', 'a_caminho_coleta') then raise exception 'status-invalido'; end if;
   if p.chegou_coleta_at is not null then return p.chegou_coleta_at; end if; -- idempotente: não reinicia o relógio
   if p_lng is null or p_lat is null then raise exception 'sem-gps'; end if;
-  if p.coleta_lat is not null and p.coleta_lng is not null then
-    v_dist := st_distance(st_setsrid(st_makepoint(p_lng, p_lat), 4326)::geography,
-                          st_setsrid(st_makepoint(p.coleta_lng, p.coleta_lat), 4326)::geography);
-    if v_dist > 300 then raise exception 'longe-da-coleta % m', round(v_dist::numeric); end if;
-  end if;
+  -- sem coordenada da coleta não há como provar a chegada: recusa (sem relógio = sem cobrança)
+  if p.coleta_lat is null or p.coleta_lng is null then raise exception 'sem-coordenada-coleta'; end if;
+  v_dist := st_distance(st_setsrid(st_makepoint(p_lng, p_lat), 4326)::geography,
+                        st_setsrid(st_makepoint(p.coleta_lng, p.coleta_lat), 4326)::geography);
+  if v_dist > 300 then raise exception 'longe-da-coleta % m', round(v_dist::numeric); end if;
   update entregadores set posicao = st_setsrid(st_makepoint(p_lng, p_lat), 4326)::geography,
          ultima_posicao_at = now() where id = v_ent;
   update pedidos set chegou_coleta_at = now() where id = p_pedido_id;
+  perform notificar_evento('espera', p_pedido_id); -- push pra loja: o relógio de espera ligou
   return now();
 end; $function$;
 revoke all on function public.cheguei_na_coleta(uuid, double precision, double precision) from public, anon;
 grant execute on function public.cheguei_na_coleta(uuid, double precision, double precision) to authenticated;
+
+-- Relógio de espera é do entregador que chegou. Se a corrida volta pro pool (cancelamento do
+-- entregador, abandono pelo cron, reatribuição, cancelamento da loja) ou troca de entregador,
+-- zera tudo: o próximo não herda o relógio e a loja não paga a espera de quem saiu.
+create or replace function public.reset_espera_coleta() returns trigger
+language plpgsql security invoker set search_path to 'public' as $$
+begin
+  if (new.status = 'buscando' and old.status is distinct from 'buscando')
+     or new.entregador_id is distinct from old.entregador_id then
+    new.chegou_coleta_at := null; new.espera_extra_min := 0; new.espera_extra_valor := 0;
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_reset_espera_coleta on public.pedidos;
+-- ordem alfabética: roda DEPOIS do trg_guard_dinheiro_pleno (0084), que assim só vê o que o
+-- chamador mudou, não o zeramento feito aqui
+create trigger trg_reset_espera_coleta before update on public.pedidos
+  for each row execute function public.reset_espera_coleta();
+
+-- Push "o relógio de espera ligou" pra loja: mesma rota/assinaturas do push de status (0045).
+create or replace function public.subs_do_evento(p_secret text, p_tipo text, p_id uuid)
+returns table(endpoint text, p256dh text, auth text, titulo text, corpo text, url text)
+language plpgsql security definer set search_path = public as $$
+declare v_secret text; v_status text; v_preco numeric; v_estab uuid; v_ent_profile uuid; v_tol int;
+begin
+  select push_dispatch_secret into v_secret from config_privada where id = 1;
+  if v_secret is null or p_secret is null or p_secret <> v_secret then return; end if;
+
+  if p_tipo = 'oferta' then
+    select e.profile_id, p.preco_entregador
+      into v_ent_profile, v_preco
+      from ofertas o join entregadores e on e.id = o.entregador_id
+                     join pedidos p on p.id = o.pedido_id
+     where o.id = p_id;
+    if v_ent_profile is null then return; end if;
+    return query
+      select s.endpoint, s.p256dh, s.auth,
+             'Nova entrega pra você'::text,
+             ('Você recebe R$ ' || to_char(coalesce(v_preco,0), 'FM999990D00') || ' — toque pra aceitar')::text,
+             '/entregador'::text
+      from push_subscriptions s where s.profile_id = v_ent_profile;
+
+  elsif p_tipo in ('status', 'espera') then
+    select p.status, p.estabelecimento_id into v_status, v_estab from pedidos p where p.id = p_id;
+    if v_estab is null then return; end if;
+    select espera_tolerancia_min into v_tol from config where id = 1;
+    return query
+      select s.endpoint, s.p256dh, s.auth,
+             (case when p_tipo = 'espera' then 'Entregador chegou pra coletar' else 'Atualização da entrega' end)::text,
+             (case when p_tipo = 'espera' then
+                'Ele já está no local. Depois de ' || coalesce(v_tol, 10) || ' min de espera, cobra-se o tempo extra.'
+              else case v_status
+                when 'aceito'    then 'Um entregador aceitou sua entrega'
+                when 'coletado'  then 'Encomenda coletada pelo entregador'
+                when 'entregue'  then 'Encomenda entregue ao destinatário'
+                when 'cancelado' then 'A entrega foi cancelada'
+                else 'Status: ' || v_status end end)::text,
+             '/negocio/historico'::text
+      from push_subscriptions s
+      where s.profile_id in (
+        select profile_id from estabelecimentos where id = v_estab
+        union
+        select profile_id from estabelecimento_membros where estabelecimento_id = v_estab and ativo
+      );
+  end if;
+end; $$;
 
 -- cálculo puro (usado na coleta e nos testes): minutos de espera reais → {min, valor, entregador, plataforma}
 create or replace function public.espera_extra_calc(p_espera_min int, p_declarado int)

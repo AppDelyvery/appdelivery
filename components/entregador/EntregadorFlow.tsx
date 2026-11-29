@@ -480,7 +480,9 @@ function EsperaColeta({ pedido, gps }: { pedido: PedidoAtivo | null; gps: LngLat
     if (r.ok) { setChegouLocal(new Date().toISOString()); return; }
     const longe = r.motivo.match(/longe-da-coleta (\d+)/);
     setErro(longe ? `Você está a ${longe[1]} m da coleta. O relógio liga a até 300 m do ponto.`
-      : r.motivo.includes("status-invalido") ? "Essa corrida não está na etapa de coleta." : "Não deu para marcar a chegada. Tente de novo.");
+      : r.motivo.includes("status-invalido") ? "Essa corrida não está na etapa de coleta."
+      : r.motivo.includes("sem-coordenada-coleta") ? "Essa coleta está sem localização no mapa, então o relógio de espera não liga. Fale com o suporte se a espera passar de 10 min."
+      : "Não deu para marcar a chegada. Tente de novo.");
   };
 
   if (!inicio) {
