@@ -79,6 +79,16 @@ São 79 registros com muita sobreposição, porque várias frentes acharam o mes
   - **Atenção para o futuro:** SELECT em `pedidos` é por coluna; coluna nova precisa de GRANT.
   - Ficaram para depois: foto do comprovante restrita ao storage próprio (Onda 2, junto do bucket privado). A resposta de `criar_pedido_via_api` devolve o preço calculado antes do trigger, que só diverge se a integração mandar dados inválidos. Itens 2 (ledger) e 9 (antifraude de saque) do estudo vão para a Onda 3; o 7 (MFA do admin), para a Onda 2.
 
+- **28-29/11 · Onda 2 NO AR** (7 commits com push e deploy `success`, cada um provado no site publicado).
+  - `efc965d` Next 16.4.6 (CVE de RCE) + E2E do fluxo real pela API pública (`scripts/audit/e2e-fluxo.mjs`).
+  - `1ba351d` Headers (CSP frame-ancestors, HSTS, X-Frame), `proxy.ts` renova a sessão, erro 500 sem mensagem do Postgres.
+  - `a42c458` **0073** bucket `comprovantes` privado, escrita só no caminho do próprio entregador, admin lê por URL assinada.
+  - `fcf0ec1` **0074** rastreio público mínimo: placa, GPS e código só em andamento; foto e assinatura nunca; link expira 48 h após o fim (`onda2-rastreio.mjs` 6/6).
+  - `0dc5f16` **0075** GPS ao vivo em canal privado com Realtime Authorization: só quem tem o link do pedido em andamento escuta, só o entregador do pedido emite.
+  - `3918dba` **0076** verificação em 2 etapas (TOTP) do admin: quem ativou só vale como admin com sessão `aal2`, em toda policy/RPC. Telas `/admin/seguranca` e `/verificar` (`mfa-admin.mjs` 11/11). Hoje é opcional; obrigatória é decisão do Eduardo.
+  - `6c8750f` **0077** limite de requisições no banco (`rl_consumir`, janela de 60 s): rastreio e leitura do chat 120/min por link, mensagem 10, avaliação e disputa 5; API por chave (cotação 60, pedido 30, status 120) e payload acima de 16 KB recusado. Rotas `/api/v1` checam a chave antes do Mapbox (`onda2-ratelimit.mjs` 10/10; controle sem a 0077: 5 abertos).
+  - Ficaram para depois, dependem do Eduardo: captcha imposto no Supabase Auth (painel), convite de equipe por magic link (precisa da `SUPABASE_SERVICE_ROLE_KEY`). Limite de login é o nativo do Supabase Auth (não conferido no painel).
+
 ## Plano de correção
 
 **Onda 0 · contenção, sem tocar em código de app.** São 3 migrations pequenas, todas reversíveis:
