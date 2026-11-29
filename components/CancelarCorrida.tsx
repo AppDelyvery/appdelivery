@@ -21,7 +21,8 @@ export default function CancelarCorrida({
   titulo = "Cancelar entrega",
   aviso,
 }: {
-  onConfirmar: (motivo: string) => void | Promise<void>;
+  // devolver uma string = deu erro: o modal fica aberto e mostra a mensagem
+  onConfirmar: (motivo: string) => void | string | null | Promise<void | string | null>;
   onFechar: () => void;
   motivos?: string[];
   titulo?: string;
@@ -31,6 +32,7 @@ export default function CancelarCorrida({
   const [sel, setSel] = useState<string | null>(null);
   const [outro, setOutro] = useState("");
   const [busy, setBusy] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
 
   const motivoFinal = sel === "Outro" ? outro.trim() : sel;
   const pode = !!motivoFinal && !busy;
@@ -38,8 +40,10 @@ export default function CancelarCorrida({
   const enviar = async () => {
     if (!motivoFinal) return;
     setBusy(true);
-    await onConfirmar(motivoFinal);
+    setErro(null);
+    const r = await onConfirmar(motivoFinal);
     setBusy(false);
+    if (typeof r === "string" && r) setErro(r);
   };
 
   return (
@@ -69,6 +73,12 @@ export default function CancelarCorrida({
           <input className="input" placeholder="Descreva o motivo" value={outro} onChange={(e) => setOutro(e.target.value)} style={{ margin: "4px 0 10px" }} />
         )}
 
+        {erro && (
+          <div role="alert" className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", margin: "8px 0 0" }}>
+            <Icon name="alert" />
+            <div>{erro}</div>
+          </div>
+        )}
         <button className="btn btn-go" disabled={!pode} onClick={enviar} style={{ marginTop: 8 }}>
           {busy ? "Cancelando…" : "Confirmar cancelamento"}
         </button>

@@ -140,6 +140,25 @@ try {
      select set_config('request.jwt.claims', '{"sub":"${ids.membro}","role":"authenticated"}', true);
      set local role authenticated; ${cod(pCol)}`, "nada");
 
+  console.log("\n## R1c · entregador cancela só antes da coleta (0080: cancelar_corrida_entregador)");
+  const pCam = await novoPedido("a_caminho_coleta");
+  const pRot = await novoPedido("a_caminho_entrega");
+  const cancEnt = (o) => `select cancelar_corrida_entregador(${P(o)}, 'teste') r`;
+  await caso("entregador cancela corrida COLETADA (encomenda na mão)", "entregador", cancEnt(pCol), "bloqueia");
+  await caso("entregador cancela corrida A CAMINHO DA ENTREGA", "entregador", cancEnt(pRot), "bloqueia");
+  await caso("entregador cancela corrida aceita → volta pro pool", "entregador",
+    `with r as (${cancEnt(pAce)}) select 1 from r where r.r = 'pool'`, "ok");
+  await caso("entregador cancela a caminho da coleta → volta pro pool", "entregador",
+    `with r as (${cancEnt(pCam)}) select 1 from r where r.r = 'pool'`, "ok");
+  await caso("cancelar antes da coleta conta na confiabilidade", "postgres",
+    `select set_config('request.jwt.claims', '{"sub":"${ids.entregador}","role":"authenticated"}', true);
+     select set_config('request.jwt.claim.sub', '${ids.entregador}', true);
+     create temp table _c0 on commit drop as select cancel_pos_aceite v from entregadores where id = '${ent.id}';
+     set local role authenticated; ${cancEnt(pAce)}; reset role;
+     select 1 from entregadores e, _c0 where e.id = '${ent.id}' and e.cancel_pos_aceite = _c0.v + 1`, "ok");
+  await caso("admin cancela corrida coletada (admin_cancelar_pedido segue)", "admin",
+    `select 1 where admin_cancelar_pedido(${P(pCol)}, 'devolver ao remetente') = 'ok'`, "ok");
+
   console.log("\n## R2 · flag de sistema forjada (set_config)");
   await caso("entregador liga app.via_registrar e marca 'entregue'", "entregador",
     `select set_config('app.via_registrar','on',true); update pedidos set status = 'entregue' where id = ${P(pCol)} returning id`, "nada");

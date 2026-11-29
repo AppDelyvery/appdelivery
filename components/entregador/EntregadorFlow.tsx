@@ -385,7 +385,10 @@ function useCancelarCorrida() {
     const sb = getBrowserSupabase();
     if (sb && pedidoId) {
       const { error } = await sb.rpc("cancelar_corrida_entregador", { p_pedido_id: pedidoId, p_motivo: motivo });
-      if (error) return "Não foi possível cancelar a corrida. Tente de novo ou fale com o suporte.";
+      if (error)
+        return error.message.includes("encomenda coletada")
+          ? "A encomenda já foi coletada e a corrida não pode ser cancelada pelo app. Use \"Problema com a entrega\" no menu Mais para acionar o suporte."
+          : "Não foi possível cancelar a corrida. Tente de novo ou fale com o suporte.";
     }
     setColetaFoto(false);
     setPedidoId(null);
@@ -394,12 +397,17 @@ function useCancelarCorrida() {
   };
 }
 
+// Única porta pro suporte com a encomenda na mão: cobre também o que o botão genérico tinha (atraso,
+// extravio, cobrança), no ponto de vista do entregador.
 const TIPOS_PROBLEMA_ENTREGA = [
   "Quem recebe não atende / não foi localizado",
   "Endereço de entrega errado",
+  "Atraso na entrega",
   "Encomenda avariada",
+  "Roubo ou extravio da encomenda",
   "Área de risco",
   "Problema no veículo",
+  "Cobrança ou pagamento da corrida",
   "Outro",
 ];
 
@@ -422,7 +430,7 @@ function MaisCorrida({ pedido, onFechar, onCancelar, problema }: { pedido: Pedid
         </div>
         <div className="gh">Contato e ajuda</div>
         <a className="c99-op" href="/entregador/ajuda"><Icon name="help" /> Central de ajuda <Icon name="chev" className="chev" /></a>
-        {pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
+        {!problema && pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
         {onCancelar && (
           <>
             <div className="gh">Corrida</div>
@@ -458,6 +466,9 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
   const [mais, setMais] = useState(false);
   const [cancelar, setCancelar] = useState(false);
   const cancelarCorrida = useCancelarCorrida();
+  // cancelar x "Problema com a entrega" pelo status do BANCO (encomenda na mão = coletado/a_caminho_entrega);
+  // sem pedido real (demo, sem Supabase) cai no estado local da coleta.
+  const comEncomenda = pedido ? pedido.status === "coletado" || pedido.status === "a_caminho_entrega" : coletaFoto;
 
   const colLat = pedido?.coleta_lat ?? null;
   const colLng = pedido?.coleta_lng ?? null;
@@ -553,7 +564,7 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
         <div className="c99-dica">A foto na coleta entra na trilha de auditoria da encomenda.</div>
       </div>
       {aviso != null && <AvisoForaDoLocal distancia={aviso} acao="registrar a coleta" onConfirmar={() => void executar()} onCancelar={() => setAviso(null)} />}
-      {mais && (coletaFoto
+      {mais && (comEncomenda
         ? <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} problema />
         : <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />)}
       {cancelar && (
@@ -562,8 +573,8 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
           aviso="Cancelar depois de aceitar conta na sua confiabilidade. A corrida volta para outros entregadores."
           onConfirmar={async (m) => {
             const e = await cancelarCorrida(m);
+            if (e) return e; // fica no modal, com o erro à vista
             setCancelar(false);
-            if (e) setErro(e);
           }}
           onFechar={() => setCancelar(false)}
         />

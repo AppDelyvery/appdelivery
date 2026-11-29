@@ -11,6 +11,8 @@ const EM_ANDAMENTO = ["aceito", "a_caminho_coleta", "coletado", "a_caminho_entre
 export default function CodigoEntregaLoja({ pedidoId, status, compacto }: { pedidoId: string; status: string; compacto?: boolean }) {
   const ativo = EM_ANDAMENTO.includes(status);
   const [codigo, setCodigo] = useState<{ id: string; v: string } | null>(null);
+  // saiu de andamento (entregue, cancelado, voltou a buscar) ou trocou de pedido → limpa o código
+  if (codigo && (!ativo || codigo.id !== pedidoId)) setCodigo(null);
 
   useEffect(() => {
     if (!ativo || codigo?.id === pedidoId) return;
