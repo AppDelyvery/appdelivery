@@ -23,10 +23,11 @@ import { useEnviarPosicao } from "@/lib/realtime";
 import { useGeolocation } from "@/lib/useGeolocation";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money, priceCalc } from "@/lib/precos";
-import { DESTINO, ORIGEM } from "@/lib/rota";
+import { DESTINO, ORIGEM, geoDist } from "@/lib/rota";
 import { useEntregador, type EntregadorView } from "./EntregadorContext";
 
 const km1 = (n: number) => n.toFixed(1).replace(".", ",");
+const emCorridaGps = (v: EntregadorView) => v === "coleta" || v === "rota";
 
 const TITLES: Record<EntregadorView, string> = {
   cadastro: "Cadastro e verificação",
@@ -73,7 +74,7 @@ export default function EntregadorFlow() {
     })();
   }, [pedidoId]);
   const enviarPos = useEnviarPosicao(token);
-  const { pos: gps } = useGeolocation(view === "coleta" || view === "rota");
+  const { pos: gps } = useGeolocation(emCorridaGps(view));
   useEffect(() => {
     if (gps) enviarPos(gps);
   }, [gps, enviarPos]);
@@ -123,6 +124,44 @@ export default function EntregadorFlow() {
 
   // Home imersiva (padrão 99): a tela principal é o MAPA. Resto no menu.
   if (view === "disponivel" && hasSupabase()) return (<>{cancelToast}<EntregadorHome /></>);
+
+  // Corrida no padrão B: mapa cheio + cartão do endereço no topo + gaveta embaixo.
+  if (emCorrida && hasSupabase()) {
+    const p = pedidoCorrida;
+    const kmColeta = gps && coletaPt ? km1(geoDist(gps, [coletaPt.lng, coletaPt.lat]) / 1000) : null;
+    const chegada = new Date(Date.now() + eta.min * 60000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    const topo =
+      view === "coleta"
+        ? { ic: "nav" as const, cab: "A caminho da coleta", t: p?.coleta_endereco ?? "Carregando endereço", s: kmColeta ? `${kmColeta} km de você` : "ponto de coleta", go: false }
+        : view === "rota"
+          ? { ic: "nav" as const, cab: done ? "Você chegou ao destino" : "A caminho da entrega", t: p?.entrega_endereco ?? "Carregando endereço", s: done ? (p?.cliente_final_nome ?? "ponto de entrega") : `${eta.min} min · ${eta.km.replace(".", ",")} km · chegada prevista ${chegada}`, go: false }
+          : view === "finalizar"
+            ? { ic: "pen" as const, cab: "Finalizar entrega", t: p?.entrega_endereco ?? "", s: `${p?.cliente_final_nome ? `${p.cliente_final_nome} · ` : ""}confira o código`, go: false }
+            : { ic: "check" as const, cab: "Entrega concluída", t: p?.entrega_endereco ?? "", s: "comprovante enviado ao cliente", go: true };
+    return (
+      <>
+        {cancelToast}
+        <div className="c99">
+          <MapaAoVivo frac={frac} running={running} done={done} eta={eta} onRouteMeta={setRouteMeta} idleLabel="Sua localização" posicaoReal={gps} origem={coletaPt} destino={entregaPt} fase={view === "coleta" ? "busca" : "entrega"} />
+          <div className="c99-end">
+            <span className={`i${topo.go ? " go" : ""}`}><Icon name={topo.ic} /></span>
+            <div style={{ minWidth: 0 }}>
+              <div className="cab">{topo.cab}</div>
+              <div className="t">{topo.t}</div>
+              <div className="s">{topo.s}</div>
+            </div>
+          </div>
+          <div className={`c99-sheet${view === "finalizar" || view === "concluido" ? " alto" : ""}`}>
+            <div className="emap-grab" />
+            {view === "coleta" && <Coleta />}
+            {view === "rota" && <Rota />}
+            {view === "finalizar" && <Finalizar />}
+            {view === "concluido" && <Concluido />}
+          </div>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
@@ -337,6 +376,48 @@ function Oferta() {
   );
 }
 
+// Cancelar a corrida pelo entregador: mesma RPC de antes (aceita coleta e rota).
+function useCancelarCorrida() {
+  const { setView, pedidoId, setPedidoId, setColetaFoto } = useEntregador();
+  return async (motivo: string) => {
+    const sb = getBrowserSupabase();
+    if (sb && pedidoId) await sb.rpc("cancelar_corrida_entregador", { p_pedido_id: pedidoId, p_motivo: motivo });
+    setColetaFoto(false);
+    setPedidoId(null);
+    setView("disponivel");
+  };
+}
+
+// Menu "Mais" da corrida (padrão B): endereços, contato, ajuda e cancelar.
+function MaisCorrida({ onFechar, onCancelar }: { onFechar: () => void; onCancelar: () => void }) {
+  const { pedidoId } = useEntregador();
+  const pedido = usePedido(pedidoId);
+  const tel = pedido?.cliente_final_telefone?.replace(/\D/g, "") || null;
+  return (
+    <div className="c99-veu" onClick={onFechar}>
+      <div className="c99-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Mais opções da corrida">
+        <div className="c99-modal-h">
+          <h3>Mais opções</h3>
+          <button className="c99-cir" onClick={onFechar} aria-label="Fechar"><Icon name="x" /></button>
+        </div>
+        <div className="gh">Trajeto</div>
+        <div className="e99-rpts">
+          <div className="p"><span className="m" /><div><div className="a">{pedido?.coleta_endereco ?? "—"}</div><div className="s">coleta</div></div></div>
+          <div className="p"><span className="m d" /><div><div className="a">{pedido?.entrega_endereco ?? "—"}</div><div className="s">{pedido?.cliente_final_nome ? `entrega · ${pedido.cliente_final_nome}` : "entrega"}</div></div></div>
+        </div>
+        <div className="gh">Contato e ajuda</div>
+        {tel && (
+          <a className="c99-op" href={`tel:${tel}`}><Icon name="phone" /> Ligar para quem recebe <Icon name="chev" className="chev" /></a>
+        )}
+        <a className="c99-op" href="/entregador/ajuda"><Icon name="help" /> Central de ajuda <Icon name="chev" className="chev" /></a>
+        {pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
+        <div className="gh">Corrida</div>
+        <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar corrida <Icon name="chev" className="chev" /></button>
+      </div>
+    </div>
+  );
+}
+
 function Coleta() {
   const { coletaFoto, setColetaFoto, setView, start, pedidoId } = useEntregador();
   const [foto, setFoto] = useState<File | null>(null);
@@ -346,6 +427,9 @@ function Coleta() {
   const pedido = usePedido(pedidoId);
   const teto = useTetoProtecao();
   const [aviso, setAviso] = useState<number | null>(null); // distância em metros se longe
+  const [mais, setMais] = useState(false);
+  const [cancelar, setCancelar] = useState(false);
+  const cancelarCorrida = useCancelarCorrida();
 
   const colLat = pedido?.coleta_lat ?? null;
   const colLng = pedido?.coleta_lng ?? null;
@@ -383,145 +467,113 @@ function Coleta() {
 
   return (
     <>
-      <div className="card">
-        <div className="card-h">
-          <Icon name="pin" />
-          <h3>Vá até a coleta</h3>
-        </div>
-        <div className="rpt" style={{ padding: 0 }}>
-          <div className="pin o" style={{ marginTop: 5 }} />
-          <div className="txt">
-            <div className="a">{colEnd}</div>
-            <div className="b">ponto de coleta</div>
+      <div className="c99-quem">
+        <span className="c99-av"><Icon name="pkg" /></span>
+        <div className="who">
+          <div className="n">{pedido?.descricao || "Encomenda"}</div>
+          <div className="r">
+            {pedido?.valor_declarado ? `valor declarado ${money(pedido.valor_declarado)}` : "retire no ponto de coleta"}
           </div>
         </div>
-        <NavExterna lat={colLat} lng={colLng} label="Ir até a coleta" />
+        <button className="c99-cir" onClick={() => setMais(true)} aria-label="Mais opções"><Icon name="more" /></button>
       </div>
+      <div className="e99-chips" style={{ marginTop: 10 }}>
+        <span className="e99-chip go"><Icon name="shield" /> Carga protegida até {money(cobertura(pedido?.valor_declarado, teto))}</span>
+        {pedido?.retornar ? <span className="e99-chip"><Icon name="refresh" /> Retorna à loja</span> : null}
+        {pedido?.cliente_final_nome ? <span className="e99-chip"><Icon name="user" /> {pedido.cliente_final_nome}</span> : null}
+      </div>
+      <NavExterna lat={colLat} lng={colLng} label="Ir até a coleta" />
 
-      <div className="card">
-        <div className="card-h"><Icon name="pkg" /><h3>O que você vai levar</h3></div>
-        <div style={{ fontSize: 13.5, color: "var(--ink)", fontWeight: 600 }}>{pedido?.descricao || "Encomenda"}</div>
-        {pedido?.valor_declarado ? <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>Valor declarado: {money(pedido.valor_declarado)}</div> : null}
-        {pedido?.cliente_final_nome ? <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>Entrega para: {pedido.cliente_final_nome}</div> : null}
-        {pedido?.retornar ? <div className="vbadge" style={{ marginTop: 8 }}><Icon name="refresh" /> Retorna à loja se o cliente não receber</div> : null}
-        <div className="vbadge" style={{ marginTop: 8 }}><Icon name="shield" /> Carga protegida (até {money(cobertura(pedido?.valor_declarado, teto))})</div>
-      </div>
-      {coletaFoto ? (
-        <>
-          <div className="card">
-            <div className="card-h">
-              <Icon name="camera" />
-              <h3>Coleta registrada</h3>
+      <div className="c99-pe">
+        {coletaFoto ? (
+          <>
+            <div className="c99-ganho" style={{ marginTop: 0, marginBottom: 10 }}>
+              <span className="i"><Icon name="check" /></span>
+              <div><div className="l">Coleta registrada</div><div style={{ fontSize: 13, color: "var(--go-dark)" }}>{colEnd}</div></div>
             </div>
-            <div className="photo">
-              <Icon name="pkg" className="pkg" />
-              <div className="geo">
-                <Icon name="pin" /> {colEnd}
+            <SlideConfirm
+              label="Iniciar entrega"
+              icon="arrow"
+              color="brand"
+              onConfirm={() => {
+                setView("rota");
+                start();
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <label className="upload" style={{ marginBottom: 10 }}>
+              <div className="ic">
+                <Icon name={foto ? "checkThin" : "camera"} />
               </div>
-            </div>
-          </div>
-          <SlideConfirm
-            label="Iniciar entrega"
-            icon="arrow"
-            color="brand"
-            onConfirm={() => {
-              setView("rota");
-              start();
-            }}
-          />
-        </>
-      ) : (
-        <>
-          <label className="upload" style={{ marginBottom: 10 }}>
-            <div className="ic">
-              <Icon name={foto ? "checkThin" : "camera"} />
-            </div>
-            <div>
-              <div className="ut">{foto ? foto.name : "Foto da encomenda na coleta"}</div>
-              <div className="us">{foto ? "pronta pra enviar" : "toque para tirar/escolher a foto"}</div>
-            </div>
-            <input type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
-          </label>
-          {erro && (
-            <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginBottom: 10 }}>
-              <Icon name="shield" />
-              <div>{erro}</div>
-            </div>
-          )}
-          <SlideConfirm label="Cheguei — registrar coleta" icon="camera" busy={enviando} onConfirm={registrar} />
-        </>
-      )}
-      <p className="hint">A foto na coleta entra na trilha de auditoria da encomenda.</p>
+              <div>
+                <div className="ut">{foto ? foto.name : "Foto da encomenda na coleta"}</div>
+                <div className="us">{foto ? "pronta pra enviar" : "toque para tirar ou escolher a foto"}</div>
+              </div>
+              <input type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+            </label>
+            {erro && (
+              <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginBottom: 10 }}>
+                <Icon name="shield" />
+                <div>{erro}</div>
+              </div>
+            )}
+            <SlideConfirm label="Cheguei, registrar coleta" icon="camera" busy={enviando} onConfirm={registrar} />
+          </>
+        )}
+        <div className="c99-dica">A foto na coleta entra na trilha de auditoria da encomenda.</div>
+      </div>
       {aviso != null && <AvisoForaDoLocal distancia={aviso} acao="registrar a coleta" onConfirmar={() => void executar()} onCancelar={() => setAviso(null)} />}
+      {mais && <MaisCorrida onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
+      {cancelar && <CancelarCorrida onConfirmar={async (m) => { setCancelar(false); await cancelarCorrida(m); }} onFechar={() => setCancelar(false)} />}
     </>
   );
 }
 
 function Rota() {
-  const { done, eta, distKm, setView, pedidoId, setPedidoId, setColetaFoto } = useEntregador();
+  const { done, eta, distKm, setView, pedidoId } = useEntregador();
   const pedido = usePedido(pedidoId);
   const pcSim = priceCalc("moto", distKm);
   const ganho = pedido?.preco_entregador ?? pcSim.driver;
-  const entEnd = pedido?.entrega_endereco ?? DESTINO.end;
   const [cancelar, setCancelar] = useState(false);
-
-  const confirmarCancelamento = async (motivo: string) => {
-    const sb = getBrowserSupabase();
-    if (sb && pedidoId) await sb.rpc("cancelar_corrida_entregador", { p_pedido_id: pedidoId, p_motivo: motivo });
-    setCancelar(false);
-    setColetaFoto(false);
-    setPedidoId(null);
-    setView("disponivel");
-  };
+  const [mais, setMais] = useState(false);
+  const cancelarCorrida = useCancelarCorrida();
 
   return (
     <>
-      <div className="card">
-        <div className="card-h">
-          <Icon name="moto" />
-          <h3>{done ? "Você chegou ao destino" : "A caminho da entrega"}</h3>
+      <div className="c99-quem">
+        <span className="c99-av"><Icon name="user" /></span>
+        <div className="who">
+          <div className="n">{pedido?.cliente_final_nome || "Quem recebe"}</div>
+          <div className="r">{pedido?.descricao || "Encomenda"}</div>
         </div>
-        <div className="rpt" style={{ padding: "0 0 12px" }}>
-          <div className="pin d" style={{ marginTop: 5 }} />
-          <div className="txt">
-            <div className="a">{entEnd}</div>
-            <div className="b">{pedido?.cliente_final_nome ? `entregar para ${pedido.cliente_final_nome}` : "ponto de entrega"}</div>
-          </div>
-        </div>
-        <div className="eta-row">
-          <div className="eta-box">
-            <div className="big">{done ? 0 : eta.min}</div>
-            <div className="lbl">minutos</div>
-          </div>
-          <div className="eta-box">
-            <div className="big">{done ? "0,0" : eta.km.replace(".", ",")}</div>
-            <div className="lbl">km restantes</div>
-          </div>
-        </div>
-        <NavExterna lat={pedido?.entrega_lat ?? null} lng={pedido?.entrega_lng ?? null} label="Ir até a entrega" />
+        {pedido?.cliente_final_telefone && (
+          <a className="c99-cir" href={`tel:${pedido.cliente_final_telefone.replace(/\D/g, "")}`} aria-label="Ligar para quem recebe"><Icon name="phone" /></a>
+        )}
+        <button className="c99-cir" onClick={() => setMais(true)} aria-label="Mais opções"><Icon name="more" /></button>
       </div>
-      <div className="card">
-        <div className="card-h">
-          <Icon name="money" />
-          <h3>Seu ganho</h3>
-        </div>
-        <div className="earn-big" style={{ fontSize: 30 }}>
-          {money(ganho)}
-        </div>
+      <div className="c99-etas">
+        <div><b>{done ? 0 : eta.min}</b><span>minutos</span></div>
+        <div><b>{done ? "0,0" : eta.km.replace(".", ",")}</b><span>km restantes</span></div>
       </div>
-      {done ? (
-        <SlideConfirm label="Cheguei — finalizar entrega" icon="pen" onConfirm={() => setView("finalizar")} />
-      ) : (
-        <button className="btn btn-primary" disabled>
-          <Icon name="moto" /> Em rota — GPS ativo
-        </button>
-      )}
-      {pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
-      <button className="btn btn-ghost" style={{ marginTop: 10 }} onClick={() => setCancelar(true)}>
-        <Icon name="stop" /> Cancelar entrega
-      </button>
-      <p className="hint">O GPS do seu celular alimenta o mapa do cliente em tempo real.</p>
-      {cancelar && <CancelarCorrida onConfirmar={confirmarCancelamento} onFechar={() => setCancelar(false)} />}
+      <NavExterna lat={pedido?.entrega_lat ?? null} lng={pedido?.entrega_lng ?? null} label="Ir até a entrega" />
+      <div className="c99-ganho">
+        <span className="i"><Icon name="money" /></span>
+        <div><div className="l">Seu ganho</div><b>{money(ganho)}</b></div>
+      </div>
+      <div className="c99-pe">
+        {done ? (
+          <SlideConfirm label="Cheguei, finalizar entrega" icon="pen" onConfirm={() => setView("finalizar")} />
+        ) : (
+          <button className="btn btn-primary" disabled>
+            <Icon name="moto" /> Em rota, GPS ativo
+          </button>
+        )}
+        <div className="c99-dica">O GPS do seu celular alimenta o mapa do cliente em tempo real.</div>
+      </div>
+      {mais && <MaisCorrida onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
+      {cancelar && <CancelarCorrida onConfirmar={async (m) => { setCancelar(false); await cancelarCorrida(m); }} onFechar={() => setCancelar(false)} />}
     </>
   );
 }
@@ -622,7 +674,8 @@ function Finalizar() {
 
 function Concluido() {
   const { distKm, setView, setColetaFoto, setSigData, reset, pedidoId } = useEntregador();
-  const pc = priceCalc("moto", distKm);
+  const pedido = usePedido(pedidoId);
+  const ganho = pedido?.preco_entregador ?? (hasSupabase() ? null : priceCalc("moto", distKm).driver);
   return (
     <>
       <div className="card">
@@ -639,7 +692,7 @@ function Concluido() {
           <Icon name="money" />
           <h3>Você ganhou</h3>
         </div>
-        <div className="earn-big">+ {money(pc.driver)}</div>
+        <div className="earn-big" style={{ whiteSpace: "nowrap" }}>{ganho == null ? "—" : `+ ${money(ganho)}`}</div>
         <div style={{ textAlign: "center", fontSize: 12, color: "var(--muted)" }}>
           creditado na sua conta · repasse automático
         </div>

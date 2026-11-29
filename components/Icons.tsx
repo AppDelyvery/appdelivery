@@ -7,7 +7,8 @@ export type IconName =
   | "clock" | "pin" | "camera" | "pen" | "play" | "stop" | "refresh"
   | "pkg" | "star" | "upload" | "download" | "card" | "car" | "user" | "spinner"
   | "arrow" | "send" | "money" | "list" | "bolt" | "van" | "menu" | "layers" | "report" | "target"
-  | "help" | "alert" | "settings";
+  | "help" | "alert" | "settings"
+  | "eye" | "eyeOff" | "phone" | "more" | "nav" | "chev" | "x" | "logout";
 
 const stroke = {
   fill: "none" as const,
@@ -235,6 +236,53 @@ const ICONS: Record<IconName, (p: SVGProps<SVGSVGElement>) => React.ReactElement
       <path d="M14 9h4l3 3v4h-7z" />
       <circle cx="6" cy="17.5" r="1.8" />
       <circle cx="17" cy="17.5" r="1.8" />
+    </svg>
+  ),
+  eye: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  ),
+  eyeOff: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M9.9 4.2A9.6 9.6 0 0 1 12 4c6.5 0 10 8 10 8a17 17 0 0 1-2.2 3.2M6.6 6.6A17 17 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+      <path d="m2 2 20 20" />
+    </svg>
+  ),
+  phone: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z" />
+    </svg>
+  ),
+  more: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <circle cx="5" cy="12" r="1.4" />
+      <circle cx="12" cy="12" r="1.4" />
+      <circle cx="19" cy="12" r="1.4" />
+    </svg>
+  ),
+  nav: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M3 11 22 2l-9 19-2-8-8-2z" />
+    </svg>
+  ),
+  chev: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  ),
+  x: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  ),
+  logout: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <path d="m16 17 5-5-5-5" />
+      <path d="M21 12H9" />
     </svg>
   ),
 };

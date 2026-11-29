@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Icon } from "../Icons";
+import { Icon, type IconName } from "../Icons";
 import MapaBase, { type TemaMapa } from "./MapaBase";
+import SlideConfirm from "../SlideConfirm";
 import { money } from "@/lib/precos";
 import { registerPush } from "@/lib/push";
 import { liberarAudio, tocarAlerta, pararAlerta, prepararAudio } from "@/lib/alertaSom";
 import { geoDist } from "@/lib/rota";
-import { MAPBOX_TOKEN } from "@/lib/mapbox";
 import { useStatusSistema } from "@/lib/statusSistema";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { useGeolocation } from "@/lib/useGeolocation";
@@ -16,29 +16,43 @@ import { useMinhaOferta } from "@/lib/oferta";
 import { useDisponibilidade, useAtualizarPosicao } from "@/lib/disponibilidade";
 import { useWakeLock } from "@/lib/useWakeLock";
 import { useEntregador } from "./EntregadorContext";
+import { useOcultarValores } from "./ocultarValores";
 
 type PerfilMenu = { nome: string; rating: number | null; total_entregas: number; taxa_aceitacao: number | null; taxa_finalizacao: number | null };
+type Resumo = { hoje: number; semana: number; entregasSemana: number; ultima: number | null };
+type Pendencia = { id: string; ic: IconName; t: string; s: string; href?: string; acao?: () => void };
+
 const iniciais = (nome: string) => nome.trim().split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("");
 const km1 = (n: number) => n.toFixed(1).replace(".", ",");
 const inicioDoDia = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const VEIC: Record<string, string> = { moto: "Moto", carro: "Carro", van: "Van", bike: "Bike" };
+const VEIC_IC: Record<string, IconName> = { moto: "moto", carro: "car", van: "van", bike: "moto" };
 
-// Home do entregador no padrão 99: MAPA tela-cheia + hambúrguer + ícones
-// flutuantes + sheet inferior com Conectar/ofertas. Resto vai no menu.
+// Home do entregador no padrão de mercado (redesign B): mapa tela cheia, ganhos
+// numa pílula que abre o painel, Conectar grande no polegar e pendências reais
+// quando offline. A oferta vira um cartão com o valor como destaque.
 export default function EntregadorHome() {
+  const router = useRouter();
   const { setView, setPedidoId } = useEntregador();
-  const { pos: gps } = useGeolocation(true);
+  const { pos: gps, erro: gpsErro } = useGeolocation(true);
   const { online, busy, erro, alternar } = useDisponibilidade();
   useAtualizarPosicao(online, gps);
-  useWakeLock(true); // mapa tela-cheia: mantém a tela acesa enquanto o entregador está aqui
+  useWakeLock(true);
   const { oferta, aceitar, recusar } = useMinhaOferta(online);
   const status = useStatusSistema(online, gps);
+  const { oculto, alternar: alternarOculto } = useOcultarValores();
+  const fmt = (v: number) => (oculto ? "R$ ••••" : money(v));
 
   const [tema, setTema] = useState<TemaMapa>("auto");
   const [menu, setMenu] = useState(false);
+  const [painel, setPainel] = useState(false);
   const [seletorTema, setSeletorTema] = useState(false);
+  const [pendAberta, setPendAberta] = useState(true);
   const [perfil, setPerfil] = useState<PerfilMenu | null>(null);
-  const [ganhoHoje, setGanhoHoje] = useState(0);
+  const [resumo, setResumo] = useState<Resumo>({ hoje: 0, semana: 0, entregasSemana: 0, ultima: null });
+  const [cadastro, setCadastro] = useState<{ status: string | null; pix: boolean } | null>(null);
+  const [permGps, setPermGps] = useState<string | null>(null);
+  const [permNotif, setPermNotif] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const recenterRef = useRef<(() => void) | null>(null);
 
@@ -46,23 +60,40 @@ export default function EntregadorHome() {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      const { data: e } = await sb.from("entregadores").select("nome").limit(1).maybeSingle();
+      const { data: e } = await sb.from("entregadores").select("nome,status,chave_pix").limit(1).maybeSingle();
+      const ent = e as { nome?: string; status?: string | null; chave_pix?: string | null } | null;
+      setCadastro({ status: ent?.status ?? null, pix: !!ent?.chave_pix });
       const { data: m } = await sb.rpc("metricas_entregador");
       const met = (m ?? {}) as { rating?: number | null; total_entregas?: number; taxa_aceitacao?: number | null; taxa_finalizacao?: number | null };
       setPerfil({
-        nome: (e as { nome?: string } | null)?.nome ?? "Entregador",
+        nome: ent?.nome ?? "Entregador",
         rating: met.rating ?? null,
         total_entregas: met.total_entregas ?? 0,
         taxa_aceitacao: met.taxa_aceitacao ?? null,
         taxa_finalizacao: met.taxa_finalizacao ?? null,
       });
-      const { data: p } = await sb.from("pedidos").select("preco_entregador,status,entregue_at");
+      const { data: p } = await sb.from("pedidos").select("preco_entregador,status,entregue_at").eq("status", "entregue");
       if (p) {
-        const hoje = (p as { preco_entregador: number | null; status: string; entregue_at: string | null }[])
-          .filter((x) => x.status === "entregue" && x.entregue_at && new Date(x.entregue_at).getTime() >= inicioDoDia());
-        setGanhoHoje(hoje.reduce((s, x) => s + (x.preco_entregador ?? 0), 0));
+        const lista = (p as { preco_entregador: number | null; entregue_at: string | null }[]).filter((x) => x.entregue_at);
+        const t = (x: { entregue_at: string | null }) => new Date(x.entregue_at as string).getTime();
+        const soma = (l: typeof lista) => l.reduce((s, x) => s + (x.preco_entregador ?? 0), 0);
+        const hoje = lista.filter((x) => t(x) >= inicioDoDia());
+        const semana = lista.filter((x) => t(x) >= Date.now() - 7 * 86400000);
+        const ult = [...lista].sort((a, b) => t(b) - t(a))[0];
+        setResumo({ hoje: soma(hoje), semana: soma(semana), entregasSemana: semana.length, ultima: ult ? ult.preco_entregador ?? 0 : null });
       }
     })();
+  }, []);
+
+  // permissões reais do aparelho (viram pendências quando faltam)
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+      navigator.permissions.query({ name: "geolocation" as PermissionName }).then((r) => {
+        setPermGps(r.state);
+        r.onchange = () => setPermGps(r.state);
+      }).catch(() => {});
+    }
+    if (typeof Notification !== "undefined") setPermNotif(Notification.permission);
   }, []);
 
   const ateColeta = (lat: number | null, lng: number | null) => {
@@ -70,7 +101,7 @@ export default function EntregadorHome() {
     return geoDist(gps, [lng, lat]) / 1000;
   };
 
-  // contador regressivo cosmético (servidor é a fonte da verdade via expira_at)
+  // contador regressivo (o servidor é a fonte da verdade via expira_at)
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!oferta) return;
@@ -80,30 +111,11 @@ export default function EntregadorHome() {
   const segRestantes = oferta ? Math.max(0, Math.round((new Date(oferta.expira_at).getTime() - Date.now()) / 1000)) : 0;
   void tick;
 
-  // prepara o arquivo de áudio cedo, pra estar pronto quando tocar Conectar
   useEffect(() => { void prepararAudio(); }, []);
-
-  // toque da oferta (melodia em loop) enquanto a oferta está na tela
   useEffect(() => {
     if (oferta) tocarAlerta();
     else pararAlerta();
     return () => pararAlerta();
-  }, [oferta?.oferta_id]);
-
-  // endereço atual do entregador (reverse geocode) pra abrir a lista: onde ele está → coleta → destino
-  const [meuEndereco, setMeuEndereco] = useState<string | null>(null);
-  useEffect(() => {
-    if (!oferta || !gps) { setMeuEndereco(null); return; }
-    let vivo = true;
-    (async () => {
-      try {
-        const [lng, lat] = gps;
-        const u = `https://api.mapbox.com/geocoding/v5/mapbox.places/${lng},${lat}.json?access_token=${MAPBOX_TOKEN}&country=br&language=pt&types=address&limit=1`;
-        const d = await (await fetch(u)).json();
-        if (vivo) setMeuEndereco(d.features?.[0]?.place_name ?? null);
-      } catch { /* ignora */ }
-    })();
-    return () => { vivo = false; };
   }, [oferta?.oferta_id]);
 
   const onAceitar = async () => {
@@ -121,8 +133,27 @@ export default function EntregadorHome() {
     else setMsg("Não foi possível aceitar agora.");
   };
 
+  const conectar = () => { liberarAudio(); registerPush(); alternar(true, gps); };
+
+  // pendências: só o que o banco e o aparelho confirmam que falta
+  const pend: Pendencia[] = [];
+  if (cadastro && cadastro.status && cadastro.status !== "aprovado")
+    pend.push({ id: "cad", ic: "shield", t: "Cadastro em análise", s: "Você recebe corridas assim que a verificação for aprovada.", href: "/entregador/perfil" });
+  if (permGps === "denied" || (gpsErro && !gps))
+    pend.push({ id: "gps", ic: "pin", t: "Ative a localização", s: "As corridas usam sua posição. Libere o GPS nas permissões do navegador." });
+  if (cadastro && !cadastro.pix)
+    pend.push({ id: "pix", ic: "card", t: "Cadastre sua chave Pix", s: "Sem a chave você não consegue sacar seus ganhos.", href: "/entregador/carteira" });
+  if (permNotif === "default" || permNotif === "denied")
+    pend.push({
+      id: "notif", ic: "bolt", t: "Ative as notificações",
+      s: permNotif === "denied" ? "Bloqueadas no navegador. Libere nas configurações do site." : "Pra ser avisado de corrida nova com a tela apagada.",
+      acao: permNotif === "default" ? () => { void registerPush().finally(() => setPermNotif(Notification.permission)); } : undefined,
+    });
+
+  const temOferta = online && !!oferta;
+
   return (
-    <div className="emap">
+    <div className="e99">
       <MapaBase
         pos={gps}
         tema={tema}
@@ -132,98 +163,140 @@ export default function EntregadorHome() {
           : null}
       />
 
-      {/* topo: hambúrguer + pílula de ganhos */}
-      <button className="emap-fab emap-burger" onClick={() => setMenu(true)} aria-label="Menu">
-        <Icon name="menu" />
-      </button>
-      <button className="emap-pill" onClick={() => (window.location.href = "/entregador/ganhos")}>
-        {money(ganhoHoje)} <Icon name="arrow" />
-      </button>
-
-      {/* detector de status REAL do sistema (rede + backend + GPS + online) — sempre visível */}
-      <div className={`emap-statuschip ${status.nivel}`} title={status.detalhe}>
-        <span className="d" /> {status.texto}
-      </div>
-
-      {/* ícones flutuantes à direita: recentralizar + tema + reportar */}
-      <div className="emap-side">
-        <button className="emap-fab" onClick={() => recenterRef.current?.()} aria-label="Centralizar no meu local"><Icon name="target" /></button>
-        <button className="emap-fab" onClick={() => setSeletorTema((s) => !s)} aria-label="Tema do mapa"><Icon name="layers" /></button>
-        <button className="emap-fab" onClick={() => (window.location.href = "/entregador/comunicados")} aria-label="Reportar / central"><Icon name="report" /></button>
-      </div>
-
-      {/* escudo / verificação (canto inferior esquerdo) */}
-      <button className="emap-shield" onClick={() => (window.location.href = "/entregador/perfil")} aria-label="Verificação e segurança"><Icon name="shield" /></button>
-
-      {seletorTema && (
-        <div className="emap-tema">
-          {(["auto", "dia", "noite"] as TemaMapa[]).map((t) => (
-            <button key={t} className={tema === t ? "on" : ""} onClick={() => { setTema(t); setSeletorTema(false); }}>
-              {t === "auto" ? "Automático" : t === "dia" ? "Dia" : "Noite"}
-            </button>
-          ))}
+      {temOferta ? (
+        <div className="e99-naoafeta"><Icon name="shield" /> Recusar não afeta sua taxa</div>
+      ) : (
+        <div className="e99-topo">
+          <button className="e99-fab" onClick={() => setMenu(true)} aria-label="Menu"><Icon name="menu" /></button>
+          <button className={`e99-pil${painel ? " open" : ""}`} onClick={() => setPainel((v) => !v)} aria-expanded={painel} aria-label="Ganhos de hoje">
+            {fmt(resumo.hoje)} <span className="cv" />
+          </button>
+          <span className="e99-esp" />
         </div>
       )}
 
-      {/* sheet inferior */}
-      <div className="emap-sheet">
-        <div className="emap-grab" />
-        {!online ? (
-          <>
-            <div className="emap-status off"><span className="dot" /> Você está offline</div>
-            <p className="emap-sub">Conecte pra receber entregas da sua região.</p>
-            {erro && <div className="emap-erro">{erro}</div>}
-            <button className="btn" style={{ background: "var(--go)", color: "#fff" }} disabled={busy} onClick={() => { liberarAudio(); registerPush(); alternar(true, gps); }}>
-              {busy ? "…" : "Conectar"}
-            </button>
-          </>
-        ) : oferta ? (
-          (() => {
-            const dc = ateColeta(oferta.coleta_lat, oferta.coleta_lng);
-            const frac = Math.max(0, Math.min(1, segRestantes / 30));
-            return (
-              <>
-                <div className="oferta-timer-row">
-                  <div className="oferta-titulo">Nova entrega pra você</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div className="oferta-seg">{segRestantes}s</div>
-                    <button className="oferta-recusar" onClick={() => { setMsg(null); recusar(oferta.oferta_id); }}>Recusar</button>
-                  </div>
-                </div>
-                <div className="oferta-timer"><div className="oferta-timer-fill" style={{ width: `${frac * 100}%` }} /></div>
-                {msg && <div className="emap-erro">{msg}</div>}
-                <div className="offer-card" style={{ marginTop: 4 }}>
-                  <div className="offer-top">
-                    <div>
-                      <div className="offer-amount-xl">{money(oferta.preco_entregador ?? 0)}</div>
-                      <div className="offer-amount-sub">já é o seu líquido · taxa descontada</div>
-                    </div>
-                    <span className="veh-badge"><Icon name={oferta.vehicle_type === "carro" ? "car" : oferta.vehicle_type === "van" ? "van" : "moto"} /> {VEIC[oferta.vehicle_type] ?? oferta.vehicle_type}</span>
-                  </div>
-                  <div className="route-pts" style={{ margin: "10px 0" }}>
-                    <div className="rpt"><div className="pin me" /><div className="txt"><div className="a">{meuEndereco ?? "Sua localização atual"}</div><div className="b">você está aqui</div></div></div>
-                    <div className="rpt"><div className="pin o" /><div className="txt"><div className="a">{oferta.coleta_endereco}</div><div className="b">{dc != null ? `${km1(dc)} km até a coleta` : "coleta"}</div></div></div>
-                    <div className="rpt"><div className="pin d" /><div className="txt"><div className="a">{oferta.entrega_endereco}</div><div className="b">{oferta.distancia_km ? `${km1(oferta.distancia_km)} km de entrega` : "entrega"}</div></div></div>
-                  </div>
-                  <button className="btn btn-go btn-aceite" onClick={onAceitar}><Icon name="checkThin" /> Aceitar entrega</button>
-                </div>
-              </>
-            );
-          })()
-        ) : (
-          <>
-            <div className="emap-online-row">
-              <div className="emap-status on"><span className="dot" /> Online · procurando entregas</div>
-              <button className="btn btn-ghost" style={{ width: "auto", padding: "8px 14px", fontSize: 12.5 }} disabled={busy} onClick={() => alternar(false, gps)}>Desconectar</button>
+      {painel && !temOferta && (
+        <>
+          <button className="e99-veu" aria-label="Fechar painel" onClick={() => setPainel(false)} />
+          <div className="e99-painel">
+            <div className="e99-painel-h">
+              <span className="t">Ganhos de hoje</span>
+              <button className="e99-eye" onClick={alternarOculto} aria-label={oculto ? "Mostrar valores" : "Ocultar valores"}>
+                <Icon name={oculto ? "eyeOff" : "eye"} />
+              </button>
             </div>
-            {msg && <div className="emap-erro">{msg}</div>}
-            <div className="emap-procurando">
-              <span className="emap-radar-dot" />
-              {status.nivel === "conectado" ? "Esperando a próxima entrega da sua região aparecer. Fique por perto." : status.detalhe}
+            <div className="e99-pg">
+              <div><span>Última corrida</span><b>{resumo.ultima == null ? "Nenhuma" : fmt(resumo.ultima)}</b></div>
+              <div><span>Ganhos em 7 dias</span><b>{fmt(resumo.semana)}</b></div>
+              <div><span>Entregas em 7 dias</span><b>{resumo.entregasSemana}</b></div>
+              {perfil?.taxa_aceitacao != null && <div><span>Taxa de aceitação</span><b>{perfil.taxa_aceitacao}%</b></div>}
             </div>
-          </>
-        )}
-      </div>
+            <button className="e99-lk" onClick={() => router.push("/entregador/ganhos")}>Ver central de ganhos <Icon name="chev" /></button>
+          </div>
+        </>
+      )}
+
+      {temOferta && oferta ? (
+        (() => {
+          const dc = ateColeta(oferta.coleta_lat, oferta.coleta_lng);
+          const frac = Math.max(0, Math.min(1, segRestantes / 30));
+          const trecho = [oferta.distancia_km ? `${km1(oferta.distancia_km)} km` : null, oferta.duracao_min ? `${oferta.duracao_min} min` : null].filter(Boolean).join(" · ");
+          return (
+            <div className="e99-ofbase">
+              <div className="e99-of">
+                <div className="e99-of-h">
+                  <span className="cab">Nova entrega</span>
+                  <span className="e99-cnt">{segRestantes} s</span>
+                </div>
+                <div className="e99-val">{money(oferta.preco_entregador ?? 0)}</div>
+                <div className="e99-val-s">já é o seu líquido, com a taxa descontada</div>
+                <div className="e99-tm"><i style={{ width: `${frac * 100}%` }} /></div>
+                <div className="e99-rpts">
+                  <div className="p"><span className="m" /><div><div className="a">{oferta.coleta_endereco}</div><div className="s">{dc != null ? `coleta · ${km1(dc)} km de você` : "coleta"}</div></div></div>
+                  <div className="p"><span className="m d" /><div><div className="a">{oferta.entrega_endereco}</div><div className="s">{trecho ? `entrega · ${trecho}` : "entrega"}</div></div></div>
+                </div>
+                <div className="e99-chips">
+                  <span className="e99-chip"><Icon name={VEIC_IC[oferta.vehicle_type] ?? "moto"} /> {VEIC[oferta.vehicle_type] ?? oferta.vehicle_type}</span>
+                  <span className="e99-chip go"><Icon name="shield" /> Carga protegida</span>
+                </div>
+                {msg && <div className="e99-msg">{msg}</div>}
+                <div className="e99-acao">
+                  <button className="e99-rec" aria-label="Recusar" onClick={() => { setMsg(null); recusar(oferta.oferta_id); }}><Icon name="x" /></button>
+                  <SlideConfirm label="Aceitar" icon="checkThin" color="go" onConfirm={onAceitar} />
+                </div>
+                <div className="e99-hint">Deslize para aceitar</div>
+              </div>
+            </div>
+          );
+        })()
+      ) : (
+        <div className="e99-base">
+          <div className="e99-flt">
+            <button className="e99-fab go" onClick={() => router.push("/entregador/perfil")} aria-label="Verificação e segurança"><Icon name="shield" /></button>
+            <div className="col">
+              {seletorTema && (
+                <div className="e99-temas">
+                  {(["auto", "dia", "noite"] as TemaMapa[]).map((t) => (
+                    <button key={t} className={tema === t ? "on" : ""} onClick={() => { setTema(t); setSeletorTema(false); }}>
+                      {t === "auto" ? "Automático" : t === "dia" ? "Dia" : "Noite"}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button className="e99-fab br" onClick={() => recenterRef.current?.()} aria-label="Centralizar no meu local"><Icon name="target" /></button>
+              <button className="e99-fab br" onClick={() => setSeletorTema((s) => !s)} aria-label="Tema do mapa"><Icon name="layers" /></button>
+            </div>
+          </div>
+
+          {(erro || msg) && <div className="e99-erro">{erro ?? msg}</div>}
+
+          {online ? (
+            <div className={`e99-st ${status.nivel}`}>
+              <span className="d">{status.nivel === "conectado" ? <span className="e99-radar" /> : <Icon name="alert" />}</span>
+              <div>
+                <div className="t">{status.nivel === "conectado" ? "Procurando entregas" : status.texto}</div>
+                <div className="s">{status.nivel === "conectado" ? "Fique por perto. A próxima entrega da sua região aparece aqui." : status.detalhe}</div>
+              </div>
+            </div>
+          ) : (
+            <div className="e99-pend">
+              <button className="e99-grab" onClick={() => setPendAberta((v) => !v)} aria-label={pendAberta ? "Recolher" : "Expandir"}><i /></button>
+              {pend.length > 0 ? (
+                <>
+                  <h3>Pendências <span className="n">{pend.length}</span></h3>
+                  {pendAberta && (
+                    <>
+                      <div className="sub">Resolva pra não perder corridas.</div>
+                      {pend.map((p) => (
+                        <button key={p.id} className="e99-pd" onClick={() => (p.href ? router.push(p.href) : p.acao?.())}>
+                          <span className="i"><Icon name={p.ic} /></span>
+                          <span><span className="t">{p.t}</span><span className="s">{p.s}</span></span>
+                          {(p.href || p.acao) && <Icon name="chev" />}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <h3>Você está offline</h3>
+                  {pendAberta && <div className="sub" style={{ paddingBottom: 10 }}>Tudo em dia. Conecte pra receber entregas da sua região.</div>}
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="e99-bar">
+            <button className="e99-lado" onClick={() => router.push("/entregador/configuracoes")}><Icon name="settings" />Preferências</button>
+            {online ? (
+              <button className="e99-conn off" disabled={busy} onClick={() => alternar(false, gps)}><Icon name="stop" />{busy ? "Aguarde" : "Desconectar"}</button>
+            ) : (
+              <button className="e99-conn" disabled={busy} onClick={conectar}><Icon name="bolt" />{busy ? "Aguarde" : "Conectar"}</button>
+            )}
+            <button className="e99-lado" onClick={() => router.push("/entregador/comunicados")}><Icon name="send" />Avisos</button>
+          </div>
+        </div>
+      )}
 
       {menu && <MenuDrawer perfil={perfil} onFechar={() => setMenu(false)} />}
     </div>
@@ -238,33 +311,43 @@ function MenuDrawer({ perfil, onFechar }: { perfil: PerfilMenu | null; onFechar:
     if (sb) await sb.auth.signOut();
     router.push("/");
   };
-  const item = (ic: Parameters<typeof Icon>[0]["name"], label: string, href: string) => (
-    <button className="sb-item" onClick={() => ir(href)}><Icon name={ic} /><span>{label}</span></button>
+  const item = (ic: IconName, label: string, href: string, on = false) => (
+    <button className={`e99-gav-i${on ? " on" : ""}`} onClick={() => (on ? onFechar() : ir(href))}><Icon name={ic} /><span>{label}</span></button>
   );
-  const pct = (v: number | null) => (v == null ? "—" : `${v}%`);
+  const ta = perfil?.taxa_aceitacao ?? null;
+  const tf = perfil?.taxa_finalizacao ?? null;
   return (
     <>
-      <div className="nav-scrim" style={{ display: "block", position: "fixed", inset: 0, zIndex: 330 }} onClick={onFechar} />
-      <aside className="sidebar open" style={{ display: "flex", position: "fixed", top: 0, left: 0, bottom: 0, zIndex: 331, transform: "translateX(0)", width: 280, maxWidth: "86vw" }}>
-        <div className="menu-perfil">
-          <div className="menu-avatar">{iniciais(perfil?.nome ?? "E")}</div>
-          <div className="menu-nome">{perfil?.nome ?? "Entregador"}</div>
-          <div className="menu-rating"><Icon name="star" /> {perfil?.rating != null ? perfil.rating : "—"} · {perfil?.total_entregas ?? 0} entregas</div>
+      <button className="e99-gav-veu" aria-label="Fechar menu" onClick={onFechar} />
+      <aside className="e99-gav">
+        <div className="e99-gav-h">
+          <div className="e99-gav-p">
+            <div className="e99-gav-av">{iniciais(perfil?.nome ?? "E")}</div>
+            <div>
+              <div className="e99-gav-n">{perfil?.nome ?? "Entregador"}</div>
+              <div className="e99-gav-r">
+                {perfil?.rating != null && <><Icon name="star" /> {String(perfil.rating).replace(".", ",")} ·</>} {perfil?.total_entregas ?? 0} entregas
+              </div>
+              <button className="e99-gav-vp" onClick={() => ir("/entregador/perfil")}>Ver perfil <Icon name="chev" /></button>
+            </div>
+          </div>
+          {(ta != null || tf != null) && (
+            <div className="e99-gav-tx">
+              {ta != null && <div><b>{ta}%</b><span>Taxa de Aceitação</span></div>}
+              {tf != null && <div><b>{tf}%</b><span>Taxa de Finalização</span></div>}
+            </div>
+          )}
         </div>
-        <div className="menu-taxas">
-          <div className="menu-taxa"><div className="v">{pct(perfil?.taxa_aceitacao ?? null)}</div><div className="l">Taxa de Aceitação</div></div>
-          <div className="menu-taxa"><div className="v">{pct(perfil?.taxa_finalizacao ?? null)}</div><div className="l">Taxa de Finalização</div></div>
-        </div>
-        <div className="sb-group">
+        <div className="e99-gav-g">
           <div className="gh">Corridas</div>
-          {item("bolt", "Início", "/entregador")}
+          {item("bolt", "Início", "/entregador", true)}
         </div>
-        <div className="sb-group">
+        <div className="e99-gav-g">
           <div className="gh">Financeiro</div>
           {item("money", "Ganhos", "/entregador/ganhos")}
           {item("card", "Carteira", "/entregador/carteira")}
         </div>
-        <div className="sb-group">
+        <div className="e99-gav-g">
           <div className="gh">Conta</div>
           {item("user", "Meu perfil", "/entregador/perfil")}
           {item("star", "Avaliações", "/entregador/avaliacoes")}
@@ -272,13 +355,13 @@ function MenuDrawer({ perfil, onFechar }: { perfil: PerfilMenu | null; onFechar:
           {item("help", "Central de ajuda", "/entregador/ajuda")}
           {item("settings", "Configurações", "/entregador/configuracoes")}
         </div>
-        <div className="sb-group">
+        <div className="e99-gav-g">
           <div className="gh">Sobre</div>
           {item("report", "Termos de uso", "/termos")}
           {item("shield", "Privacidade", "/privacidade")}
         </div>
-        <div className="sb-bottom">
-          <button className="sb-item" onClick={sair}><Icon name="stop" /><span>Sair</span></button>
+        <div className="e99-gav-sair">
+          <button className="e99-gav-i" onClick={sair}><Icon name="logout" /><span>Sair</span></button>
         </div>
       </aside>
     </>

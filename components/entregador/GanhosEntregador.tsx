@@ -5,6 +5,7 @@ import EntregadorShell from "./EntregadorShell";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money } from "@/lib/precos";
+import { useOcultarValores } from "./ocultarValores";
 
 type Ped = {
   id: string;
@@ -23,7 +24,7 @@ const inicioDaSemana = () => Date.now() - 7 * 86400000;
 export default function GanhosEntregador() {
   const [peds, setPeds] = useState<Ped[]>([]);
   const [carregando, setCarregando] = useState(true);
-  const [oculto, setOculto] = useState(false);
+  const { oculto, alternar: alternarOculto } = useOcultarValores();
   const fmt = (v: number) => (oculto ? "R$ ••••" : money(v));
 
   useEffect(() => {
@@ -46,15 +47,15 @@ export default function GanhosEntregador() {
 
   return (
     <EntregadorShell title="Ganhos">
-      <div className="card" style={{ background: "linear-gradient(135deg,#059669,#047857)", color: "#fff", border: "none" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-          <div style={{ fontSize: 12.5, opacity: 0.85 }}>Ganhos de hoje</div>
-          <button onClick={() => setOculto((o) => !o)} aria-label="Ocultar valores" style={{ background: "rgba(255,255,255,.2)", border: "none", color: "#fff", borderRadius: 8, width: 32, height: 32, display: "grid", placeItems: "center", cursor: "pointer" }}>
-            <Icon name={oculto ? "shield" : "star"} />
+      <div className="g99-card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div className="l">Ganhos de hoje</div>
+          <button className="eye" onClick={alternarOculto} aria-label={oculto ? "Mostrar valores" : "Ocultar valores"}>
+            <Icon name={oculto ? "eyeOff" : "eye"} />
           </button>
         </div>
-        <div style={{ fontSize: 36, fontWeight: 800, letterSpacing: -0.5 }}>{carregando ? "—" : fmt(ganho(hoje))}</div>
-        <div style={{ fontSize: 12, opacity: 0.85, marginTop: 6 }}>{hoje.length} entrega(s) hoje</div>
+        <div className="v">{carregando ? "—" : fmt(ganho(hoje))}</div>
+        <div className="l">{hoje.length} {hoje.length === 1 ? "entrega hoje" : "entregas hoje"}</div>
       </div>
 
       <div className="kpis" style={{ marginBottom: 14 }}>
@@ -75,8 +76,8 @@ export default function GanhosEntregador() {
               <tr><th>Rota</th><th>Você recebeu</th><th>Quando</th></tr>
               {entregues.map((p) => (
                 <tr key={p.id}>
-                  <td className="td-name" style={{ fontSize: 12.5, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.coleta_endereco} → {p.entrega_endereco}</td>
-                  <td style={{ fontWeight: 700, color: "var(--go)", fontVariantNumeric: "tabular-nums" }}>{fmt(p.preco_entregador ?? 0)}</td>
+                  <td className="td-name" style={{ fontSize: 12.5, minWidth: 140, whiteSpace: "normal", lineHeight: 1.35 }}>{p.coleta_endereco} → {p.entrega_endereco}</td>
+                  <td style={{ fontWeight: 700, color: "var(--go)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(p.preco_entregador ?? 0)}</td>
                   <td style={{ color: "var(--muted)", fontSize: 12 }}>{dt(p.entregue_at)}</td>
                 </tr>
               ))}
