@@ -14,7 +14,7 @@ async function como(uid, sql, p = []) {
   await c.query("savepoint u");
   let v, erro;
   try {
-    const claims = uid ? { sub: uid, role: "authenticated", aal: "aal2" } : { role: "anon" };
+    const claims = uid ? { sub: uid, role: "authenticated" } : { role: "anon" };
     await c.query("select set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true)", [JSON.stringify(claims), uid ?? ""]);
     await c.query(`set local role ${uid ? "authenticated" : "anon"}`);
     const r = await c.query(sql, p);
