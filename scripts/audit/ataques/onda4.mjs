@@ -349,6 +349,177 @@ try {
   ok("processar-ofertas roda a cada 15 s e está ativo", jobs.some((j) => j.jobname === "processar-ofertas" && j.schedule === "15 seconds" && j.active));
   });
 
+  // ═════════════════════════ achados do Crivo (30/11) ═════════════════════════
+  // libera o entregador (1 corrida ativa por vez): já coletado → entregue; antes da coleta → cancelado
+  const livre = async (id) => {
+    await c.query(`update pedidos set status = 'entregue', entregue_at = now() where entregador_id = $1 and status in ('coletado','a_caminho_entrega')`, [id]);
+    await c.query(`update pedidos set status = 'cancelado' where entregador_id = $1 and status in ('aceito','a_caminho_coleta')`, [id]);
+  };
+  const ent2 = await q1(`select id, profile_id from entregadores where profile_id is not null and id <> $1
+     and not exists (select 1 from estabelecimentos x where x.profile_id = entregadores.profile_id) order by created_at limit 1`, [ent.id]);
+  const prontos = () => c.query(`update entregadores set status = 'aprovado', vehicle_type = 'moto', is_online = true,
+      posicao = st_setsrid(st_makepoint(-48.3301, -10.1801), 4326)::geography, ultima_posicao_at = now() where id = any($1)`, [[ent.id, ent2.id]]);
+  const aceitoPor = async (entId, lat = -10.18, lng = -48.33) => (await q1(`insert into pedidos (estabelecimento_id, entregador_id, status, aceito_at,
+      coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km,
+      preco_total, preco_entregador, preco_plataforma) values ($1,$2,'aceito',now(),'a',$3,$4,'b',-10.2,-48.34,'moto',2,10,8,2) returning id`,
+    [est.id, entId, lat, lng])).id;
+  const opC = (await q1(`select p.id from profiles p where p.role = 'estabelecimento' and p.id <> $1 order by p.created_at desc limit 1`, [est.profile_id])).id;
+  const admC = (await q1("select id from profiles where role = 'admin' order by created_at limit 1")).id;
+
+  await secao(async () => {
+  let r;
+  console.log("\n## Crivo 1 · relógio de espera zera quando a corrida volta pro pool");
+  await c.query("update config set cobranca_ativa = true, valor_espera_bloco = 4, espera_bloco_min = 10, take_rate = 0.2 where id = 1");
+  await livre(ent.id); await livre(ent2.id); await prontos();
+  const marcaEAtrasa = async (pid) => {
+    const m = await como(ent.profile_id, "select cheguei_na_coleta($1, -48.3301, -10.1801) r", [pid]);
+    await pg_("update pedidos set chegou_coleta_at = now() - interval '40 minutes' where id = $1", [pid]);
+    return m;
+  };
+  // A marca chegada, espera 40 min, cancela; B aceita e coleta na hora
+  const p1 = await aceitoPor(ent.id);
+  r = await marcaEAtrasa(p1);
+  ok("fixture: A marca 'cheguei' (relógio ligado há 40 min)", !r.erro, curto(r.erro));
+  r = await como(ent.profile_id, "select cancelar_corrida_entregador($1, 'teste crivo') r", [p1]);
+  let z = await q1("select status, chegou_coleta_at is null limpo, espera_extra_valor v from pedidos where id = $1", [p1]);
+  ok("A cancela → corrida volta pro pool SEM o relógio de A", r.v === "pool" && z.limpo === true, `${r.v ?? curto(r.erro)} · ${z.status} · relógio zerado ${z.limpo}`);
+  await prontos();
+  r = await como(ent2.profile_id, "select aceitar_corrida($1) r", [p1]);
+  ok("fixture: B aceita a mesma corrida da lista", r.v === "ok", r.v ?? curto(r.erro));
+  const b1 = await q1("select preco_total t from pedidos where id = $1", [p1]);
+  r = await como(ent2.profile_id, "select registrar_coleta($1, '') r", [p1]);
+  z = await q1("select espera_extra_min m, espera_extra_valor v, preco_total t from pedidos where id = $1", [p1]);
+  ok("ATAQUE: B coleta na hora e a loja paga os 40 min de espera de A", Number(z.v) === 0 && Number(z.t) === Number(b1.t),
+    `${r.v ?? curto(r.erro)} · espera ${z.m} min · R$ ${z.v} · total ${b1.t} → ${z.t}`);
+  await livre(ent2.id);
+  // cron: A marca chegada e o GPS some → liberar_aceites_travados devolve pro pool
+  await livre(ent.id); await prontos();
+  const p2 = await aceitoPor(ent.id);
+  await marcaEAtrasa(p2);
+  await c.query("update pedidos set aceito_at = now() - interval '5 minutes' where id = $1", [p2]);
+  await c.query("update entregadores set ultima_posicao_at = now() - interval '10 minutes' where id = $1", [ent.id]);
+  r = await pg_("select liberar_aceites_travados() r");
+  z = await q1("select status, entregador_id, chegou_coleta_at is null limpo from pedidos where id = $1", [p2]);
+  ok("ATAQUE: cron de abandono devolve pro pool mantendo o relógio de A", z.status !== "aceito" && z.entregador_id !== ent.id && z.limpo === true,
+    `${r.v ?? curto(r.erro)} liberados · ${z.status} · relógio zerado ${z.limpo}`);
+  // reatribuição pela operação
+  await livre(ent.id); await prontos();
+  const p3 = await aceitoPor(ent.id);
+  await marcaEAtrasa(p3);
+  r = await como(admC, "select admin_reatribuir_pedido($1) r", [p3]);
+  z = await q1("select status, chegou_coleta_at is null limpo from pedidos where id = $1", [p3]);
+  ok("reatribuição (admin_reatribuir_pedido) também zera o relógio", r.v === "ok" && z.limpo === true, `${r.v ?? curto(r.erro)} · relógio zerado ${z.limpo}`);
+  // loja cancela depois da chegada
+  await livre(ent.id); await prontos();
+  const p4 = await aceitoPor(ent.id);
+  await marcaEAtrasa(p4);
+  r = await como(est.profile_id, "select cancelar_pedido_estabelecimento($1, 'teste crivo') r", [p4]);
+  z = await q1("select status, chegou_coleta_at is null limpo, espera_extra_valor v from pedidos where id = $1", [p4]);
+  ok("loja cancela após a chegada → relógio zerado (nada de espera pendurada)", r.v === "cancelado" && z.limpo === true && Number(z.v) === 0, `${r.v ?? curto(r.erro)} · relógio zerado ${z.limpo}`);
+  // o relógio NÃO zera no caminho normal (A chega e coleta)
+  await livre(ent.id); await prontos();
+  const p5 = await aceitoPor(ent.id);
+  await marcaEAtrasa(p5);
+  await como(ent.profile_id, "update pedidos set status = 'a_caminho_coleta' where id = $1 returning id", [p5]);
+  await como(ent.profile_id, "select registrar_coleta($1, '') r", [p5]);
+  z = await q1("select espera_extra_min m, espera_extra_valor v from pedidos where id = $1", [p5]);
+  ok("caminho normal: A chega, espera 40 min e coleta → cobra 30 min (R$12)", Number(z.m) === 30 && Number(z.v) === 12, `${z.m} min · R$ ${z.v}`);
+  await livre(ent.id);
+  });
+
+  await secao(async () => {
+  let r;
+  console.log("\n## Crivo 2 · operador não muda status/entregador direto (DIN-14)");
+  await c.query("update profiles set role = 'operador' where id = $1", [opC]);
+  await c.query("update config set cobranca_ativa = true where id = 1"); // com cobrança ligada o dinheiro se move de verdade
+  await livre(ent.id); await livre(ent2.id); await prontos();
+  // a) aceito → 'entregue' na mão: creditar_entregador pagaria
+  const pa = await aceitoPor(ent.id);
+  r = await como(opC, "update pedidos set status = 'entregue', entregue_at = now() where id = $1 returning status", [pa]);
+  let z = await q1("select status, (select count(*)::int from pagamentos where pedido_id = $1) pg from pedidos where id = $1", [pa]);
+  ok("ATAQUE: operador marca 'entregue' na mão e o entregador é pago", z.status === "aceito" && z.pg === 0, `${r.erro ? curto(r.erro) : "update passou"} · ${z.status} · pagamentos ${z.pg}`);
+  // b) entregue → 'cancelado' na mão: estornar_pedido devolveria à loja
+  await livre(ent.id);
+  const pb = (await q1(`insert into pedidos (estabelecimento_id, entregador_id, status, aceito_at, entregue_at, coleta_endereco, coleta_lat, coleta_lng,
+      entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km, preco_total, preco_entregador, preco_plataforma)
+      values ($1,$2,'entregue',now(),now(),'a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2,10,8,2) returning id`, [est.id, ent.id])).id;
+  await c.query("insert into carteira_transacoes (estabelecimento_id, tipo, valor, pedido_id) values ($1, 'debito', 10, $2)", [est.id, pb]);
+  const s0 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  const t0 = Number((await q1("select count(*)::int n from carteira_transacoes where pedido_id = $1", [pb])).n);
+  r = await como(opC, "update pedidos set status = 'cancelado' where id = $1 returning status", [pb]);
+  const s1 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  const t1 = Number((await q1("select count(*)::int n from carteira_transacoes where pedido_id = $1", [pb])).n);
+  z = await q1("select status from pedidos where id = $1", [pb]);
+  ok("ATAQUE: operador cancela pedido JÁ entregue e a loja é reembolsada", z.status === "entregue" && s1 === s0 && t1 === t0,
+    `${r.erro ? curto(r.erro) : "update passou"} · ${z.status} · saldo ${s0} → ${s1} · lançamentos ${t0} → ${t1}`);
+  // c) troca o entregador na mão (muda quem recebe)
+  await livre(ent.id); await prontos();
+  const pc = await aceitoPor(ent.id);
+  r = await como(opC, "update pedidos set entregador_id = $2 where id = $1 returning entregador_id", [pc, ent2.id]);
+  z = await q1("select entregador_id e from pedidos where id = $1", [pc]);
+  ok("ATAQUE: operador troca o entregador da corrida com UPDATE", z.e === ent.id, `${r.erro ? curto(r.erro) : "update passou"} · entregador ${z.e === ent.id ? "mantido" : "trocado"}`);
+  // o despacho de hoje segue: reatribuir e cancelar pela RPC
+  r = await como(opC, "select admin_reatribuir_pedido($1) r", [pc]);
+  z = await q1("select status, entregador_id e from pedidos where id = $1", [pc]);
+  ok("operador reatribui pela RPC do despacho", r.v === "ok" && z.e !== ent.id, `${r.v ?? curto(r.erro)} · ${z.status}`);
+  await livre(ent.id); await prontos();
+  const pd = await aceitoPor(ent.id);
+  r = await como(opC, "select admin_cancelar_pedido($1, 'teste crivo') r", [pd]);
+  z = await q1("select status from pedidos where id = $1", [pd]);
+  ok("operador cancela pela RPC do despacho", r.v === "ok" && z.status === "cancelado", `${r.v ?? curto(r.erro)} · ${z.status}`);
+  r = await como(opC, "update pedidos set em_risco = true, risco_motivo = 'conferindo' where id = $1 returning risco_motivo", [pa]);
+  ok("operador segue marcando risco (não é dinheiro)", r.v === "conferindo", curto(r.erro));
+  r = await como(admC, "update pedidos set status = 'cancelado' where id = $1 returning status", [pa]);
+  ok("admin pleno segue podendo corrigir status na mão", r.v === "cancelado", curto(r.erro));
+  });
+
+  await secao(async () => {
+  let r;
+  console.log("\n## Crivo 3 · operador não lê o PIN de supervisor");
+  await c.query("update profiles set role = 'operador' where id = $1", [opC]);
+  await c.query("update config_privada set pin_supervisor = '4321' where id = 1");
+  r = await como(opC, "select count(*)::int r from config_privada where pin_supervisor is not null");
+  ok("ATAQUE: operador lê o pin_supervisor", !r.erro && Number(r.v) === 0, r.erro ? curto(r.erro) : `linhas visíveis ${r.v}`);
+  r = await como(opC, "select count(*)::int r from config_privada");
+  ok("ATAQUE: operador enxerga a linha de config_privada (PIN/segredo do push)", !r.erro && Number(r.v) === 0, r.erro ? curto(r.erro) : `linhas ${r.v}`);
+  r = await como(admC, "select pin_supervisor r from config_privada where id = 1");
+  ok("admin pleno lê o PIN", r.v === "4321", curto(r.erro));
+  const temPin = await temFn("pin_confere");
+  r = await como(opC, "select pin_confere('4321') r");
+  ok("operador confere o PIN certo pela RPC (sem receber o valor)", temPin && r.v === true, temPin ? curto(r.erro) + " · " + r.v : "sem a RPC");
+  r = await como(opC, "select pin_confere('0000') r");
+  ok("PIN errado → false", temPin && r.v === false, temPin ? String(r.v) : "sem a RPC");
+  r = await como(est.profile_id, "select pin_confere('4321') r");
+  ok("ATAQUE: loja comum usa pin_confere como oráculo", temPin && r.v === false, temPin ? String(r.v) : "sem a RPC");
+  });
+
+  await secao(async () => {
+  let r;
+  console.log("\n## Crivo 4 · coleta sem coordenada não liga relógio + push pra loja");
+  const temEspera = await temFn("cheguei_na_coleta");
+  await livre(ent.id); await prontos();
+  // coleta_lat/lng são NOT NULL na tabela: pedido sem coordenada não existe hoje. A recusa
+  // 'sem-coordenada-coleta' na RPC é a segunda trava (se a coluna um dia virar opcional).
+  const nn = (await q1(`select count(*)::int n from information_schema.columns where table_schema = 'public' and table_name = 'pedidos'
+      and column_name in ('coleta_lat','coleta_lng') and is_nullable = 'NO'`)).n;
+  r = await pg_("insert into pedidos (estabelecimento_id, coleta_endereco, entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km) values ($1,'a','b',-10.2,-48.34,'moto',2) returning id", [est.id]);
+  ok("ATAQUE: pedido sem coordenada da coleta (relógio ligaria de qualquer lugar)", nn === 2 && !!r.erro, `NOT NULL em ${nn}/2 · ${curto(r.erro)}`);
+  const src = (await q1("select prosrc s from pg_proc where proname = 'cheguei_na_coleta'")).s ?? "";
+  ok("cheguei_na_coleta recusa 'sem-coordenada-coleta' em vez de pular os 300 m", temEspera && /sem-coordenada-coleta/.test(src) && !/if p\.coleta_lat is not null/.test(src),
+    temEspera ? "trava presente" : "sem a 0083");
+  await livre(ent.id); await prontos();
+  const pp = await aceitoPor(ent.id);
+  await c.query("insert into push_subscriptions (profile_id, endpoint, p256dh, auth) values ($1, 'https://teste.invalid/crivo', 'k', 'a')", [est.profile_id]);
+  const fila0 = Number((await q1("select count(*)::int n from net.http_request_queue")).n);
+  await como(ent.profile_id, "select cheguei_na_coleta($1, -48.3301, -10.1801) r", [pp]);
+  const fila1 = Number((await q1("select count(*)::int n from net.http_request_queue")).n);
+  ok("ligar o relógio enfileira push pra loja (pg_net, desfeito no ROLLBACK)", fila1 === fila0 + 1, `fila ${fila0} → ${fila1}`);
+  r = await pg_(`select count(*)::int r from subs_do_evento((select push_dispatch_secret from config_privada where id = 1), 'espera', $1)
+      where endpoint = 'https://teste.invalid/crivo' and titulo = 'Entregador chegou pra coletar'`, [pp]);
+  ok("push 'espera' chega nas assinaturas da loja com o texto certo", Number(r.v) === 1, r.erro ? curto(r.erro) : String(r.v));
+  await livre(ent.id);
+  });
+
   // ITENS-SEGUINTES
 } catch (e) {
   falhas++;
