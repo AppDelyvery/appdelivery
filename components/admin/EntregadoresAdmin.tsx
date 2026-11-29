@@ -5,6 +5,7 @@ import AdminShell from "./AdminShell";
 import Busca, { norm } from "./Busca";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
+import { msgPin } from "@/lib/config";
 import { definirStatusEntregador, type StatusEntregador } from "@/actions/moderarEntregador";
 
 type Ent = { id: string; nome: string; cpf: string; vehicle_type: string; placa: string | null; status: string; rating: number | null; total_entregas: number | null; is_online: boolean | null };
@@ -118,7 +119,7 @@ function Drawer({ ent, onClose, onMudou }: { ent: Ent; onClose: () => void; onMu
     const r = await definirStatusEntregador(ent.id, status, pin);
     setBusy(false);
     if (r.ok) onMudou();
-    else setMsg(r.motivo === "pin-invalido" ? "PIN incorreto." : r.motivo);
+    else setMsg(msgPin(r.motivo));
   };
 
   return (

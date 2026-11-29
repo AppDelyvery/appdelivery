@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import AdminShell from "./AdminShell";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
+import { msgPin } from "@/lib/config";
 import { promoverOperador } from "@/actions/operadores";
 
 type Row = {
@@ -229,7 +230,7 @@ function Operadores({ pin }: { pin: string }) {
       setEmail("");
       await carregar();
     } else {
-      setMsg(r.motivo === "pin-invalido" ? "PIN incorreto." : r.motivo);
+      setMsg(msgPin(r.motivo));
     }
   };
 

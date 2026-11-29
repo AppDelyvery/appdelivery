@@ -5,6 +5,7 @@ import AdminShell from "./AdminShell";
 import Busca, { norm } from "./Busca";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
+import { msgPin } from "@/lib/config";
 import { money } from "@/lib/precos";
 import { definirAtivoNegocio } from "@/actions/moderarNegocio";
 
@@ -81,7 +82,7 @@ function Drawer({ neg, onClose, onMudou }: { neg: Negocio; onClose: () => void; 
     const r = await definirAtivoNegocio(neg.id, !neg.ativo, pin);
     setBusy(false);
     if (r.ok) onMudou();
-    else setMsg(r.motivo === "pin-invalido" ? "PIN incorreto." : r.motivo);
+    else setMsg(msgPin(r.motivo));
   };
 
   useEffect(() => {

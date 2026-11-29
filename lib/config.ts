@@ -55,16 +55,34 @@ export async function getConfig(sb: SupabaseClient | null): Promise<Config> {
   return mapRow((data as Record<string, unknown> | null) ?? null);
 }
 
-// Confere o PIN de supervisor no banco (RPC pin_confere, 0084) sem expor o valor a quem digita.
-// Sem PIN cadastrado → libera, como antes. Se a RPC ainda não existe (banco sem a 0084), cai no
-// caminho antigo: lê o PIN de config_privada (que, nesse banco, o admin/operador ainda lê).
-export async function conferirPin(sb: SupabaseClient, pin: string): Promise<boolean> {
-  const { data, error } = await sb.rpc("pin_confere", { p_pin: pin });
-  if (!error) return data === true;
-  // fallback SÓ quando a função não existe (banco sem a 0084); qualquer outro erro nega (fail-closed)
-  const semFuncao = error.code === "42883" || error.code === "PGRST202";
-  if (!semFuncao) return false;
+// Confere o PIN de supervisor no banco sem expor o valor a quem digita.
+// 0085: RPC pin_conferir → 'ok' | 'errado' | 'bloqueado' (5 erros em 15 min travam o usuário por 15 min).
+// Sem PIN cadastrado → 'ok', como antes. Fail-closed: qualquer erro que não seja "função não existe"
+// vira 'errado'. Fallback em cascata SÓ para banco atrasado: sem a 0085 → pin_confere (0084, boolean);
+// sem a 0084 → lê o PIN de config_privada (que, nesse banco, o admin/operador ainda lê).
+export type PinResultado = "ok" | "errado" | "bloqueado";
+const semFuncao = (code?: string) => code === "42883" || code === "PGRST202";
+
+export async function conferirPin(sb: SupabaseClient, pin: string): Promise<PinResultado> {
+  const r = await sb.rpc("pin_conferir", { p_pin: pin });
+  if (!r.error) return r.data === "ok" || r.data === "bloqueado" ? r.data : "errado";
+  if (!semFuncao(r.error.code)) return "errado";
+
+  const old = await sb.rpc("pin_confere", { p_pin: pin });
+  if (!old.error) return old.data === true ? "ok" : "errado";
+  if (!semFuncao(old.error.code)) return "errado";
+
   const { data: priv } = await sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle();
   const atual = (priv as { pin_supervisor?: string | null } | null)?.pin_supervisor ?? null;
-  return !atual || atual === pin;
+  return !atual || atual === pin ? "ok" : "errado";
+}
+
+// motivo de recusa do PIN que as server actions devolvem (a UI traduz com msgPin)
+export function motivoPin(r: PinResultado): "pin-invalido" | "pin-bloqueado" {
+  return r === "bloqueado" ? "pin-bloqueado" : "pin-invalido";
+}
+export function msgPin(motivo: string): string {
+  if (motivo === "pin-invalido") return "PIN incorreto.";
+  if (motivo === "pin-bloqueado") return "Muitas tentativas, aguarde 15 min.";
+  return motivo;
 }

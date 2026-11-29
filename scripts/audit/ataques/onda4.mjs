@@ -1,6 +1,6 @@
 // Suíte da Onda 4 (preparo 30/11 · 0081+) · documento, pausa de oferta, espera na coleta, papéis e raio.
 // Banco REAL, SEMPRE ROLLBACK.
-//   node scripts/audit/ataques/onda4.mjs --com-migration → aplica 0081..0084 dentro da transação (pré-voo)
+//   node scripts/audit/ataques/onda4.mjs --com-migration → aplica 0081..0085 dentro da transação (pré-voo)
 //   node scripts/audit/ataques/onda4.mjs                  → sem migration: os ATAQUES devem FALHAR (prova de que o furo existe)
 //   PRE_MIG=<arquivo>                                     → aplica mais uma migration futura por cima
 import { readFileSync, existsSync, readdirSync } from "node:fs";
@@ -10,7 +10,8 @@ const m = (env.match(/DATABASE_URL=(.+)/) || [])[1]?.trim().match(/^postgres(?:q
 const c = new pg.Client({ user: m[1], password: m[2], host: m[3], port: +m[4], database: m[5], ssl: { rejectUnauthorized: false } });
 await c.connect();
 const comMigration = process.argv.includes("--com-migration");
-const MIGS = ["0081_cpf_cnpj_digito.sql", "0082_pausar_ofertas.sql", "0083_espera_na_coleta.sql", "0084_operador_sem_dinheiro_e_raio.sql"];
+const MIGS = ["0081_cpf_cnpj_digito.sql", "0082_pausar_ofertas.sql", "0083_espera_na_coleta.sql", "0084_operador_sem_dinheiro_e_raio.sql",
+  "0085_pin_limite_tentativas.sql"];
 let falhas = 0;
 const ok = (n, cond, d = "") => { if (!cond) falhas++; console.log(`${cond ? "PASSA" : "FALHA"} · ${n}${d !== "" ? " → " + d : ""}`); };
 const q1 = async (sql, p) => (await c.query(sql, p)).rows[0] ?? {};
@@ -518,6 +519,62 @@ try {
       where endpoint = 'https://teste.invalid/crivo' and titulo = 'Entregador chegou pra coletar'`, [pp]);
   ok("push 'espera' chega nas assinaturas da loja com o texto certo", Number(r.v) === 1, r.erro ? curto(r.erro) : String(r.v));
   await livre(ent.id);
+  });
+
+  await secao(async () => {
+  let r;
+  console.log("\n## Leva 2 · 0085 · limite de tentativas no PIN de supervisor");
+  const outros = (await c.query(`select p.id from profiles p where p.role = 'estabelecimento' and p.id <> all($1)
+      order by p.created_at desc limit 2`, [[est.profile_id, opC]])).rows.map((x) => x.id);
+  const [op2, op3] = outros;
+  await c.query("update profiles set role = 'operador' where id = any($1)", [[opC, op2, op3]]);
+  await c.query("update config_privada set pin_supervisor = '4321' where id = 1");
+  const temNova = await temFn("pin_conferir");
+  if (temNova) await c.query("delete from pin_tentativas where uid = any($1)", [[opC, op2, op3]]);
+  const confere = async (uid, pin) => (await como(uid, "select pin_confere($1) r", [pin])).v;
+  const conferir = async (uid, pin) => temNova ? (await como(uid, "select pin_conferir($1) r", [pin])).v : "sem a 0085";
+
+  const tent = [];
+  for (let i = 0; i < 4; i++) tent.push(temNova ? await conferir(opC, "0000") : String(await confere(opC, "0000")));
+  ok("4 primeiros erros → 'errado' (não diz quantas faltam)", temNova && tent.every((x) => x === "errado"), tent.join(","));
+  r = temNova ? await conferir(opC, "0000") : String(await confere(opC, "0000"));
+  ok("5º erro já trava → 'bloqueado'", r === "bloqueado", r);
+  r = await conferir(opC, "0000");
+  ok("ATAQUE: 6ª tentativa ainda é conferida", r === "bloqueado", r);
+  r = await confere(opC, "4321");
+  ok("ATAQUE: PIN CERTO depois do bloqueio libera (pin_confere antiga)", r === false, String(r));
+  r = await conferir(opC, "4321");
+  ok("PIN certo no bloqueio → 'bloqueado' (não vaza que acertou)", r === "bloqueado", r);
+  r = temNova ? await conferir(op2, "4321") : String(await confere(op2, "4321"));
+  ok("outro operador não é afetado pelo bloqueio do colega", r === "ok" || r === "true", r);
+  r = await pg_("select count(*)::int r from audit_log where acao = 'pin_bloqueado' and alvo = $1", [opC]);
+  ok("bloqueio registrado no audit_log (1 linha)", Number(r.v) === 1, r.erro ? curto(r.erro) : String(r.v));
+  r = await como(opC, "select count(*)::int r from pin_tentativas");
+  ok("ATAQUE: operador lê pin_tentativas", !!r.erro, curto(r.erro));
+  r = await como(opC, "delete from pin_tentativas where uid = auth.uid() returning uid");
+  ok("ATAQUE: operador apaga o próprio bloqueio", !!r.erro, curto(r.erro));
+  r = await como(opC, "update pin_tentativas set bloqueado_ate = null where uid = auth.uid() returning uid");
+  ok("ATAQUE: operador zera o próprio bloqueio", !!r.erro, curto(r.erro));
+  r = await como(null, "select pin_conferir('4321') r");
+  ok("anon não chama pin_conferir", !!r.erro || !temNova, curto(r.erro));
+
+  // acerto zera a contagem: 4 erros + acerto + 4 erros não bloqueia
+  const seq = [];
+  for (let i = 0; i < 4; i++) seq.push(await conferir(op2, "1111"));
+  seq.push(await conferir(op2, "4321"));
+  for (let i = 0; i < 4; i++) seq.push(await conferir(op2, "1111"));
+  ok("acerto zera a contagem (4 erros + ok + 4 erros não trava)", temNova && seq[4] === "ok" && seq.at(-1) === "errado", seq.join(","));
+
+  // bloqueio vencido: volta a conferir normalmente
+  if (temNova) await c.query("update pin_tentativas set bloqueado_ate = now() - interval '1 second' where uid = $1", [opC]);
+  r = await conferir(opC, "4321");
+  ok("depois dos 15 min o PIN certo volta a passar", r === "ok", r);
+
+  // força bruta: o laço das 10.000 combinações (0000..9999) não acha o PIN
+  r = await como(op3, "select count(*)::int r from generate_series(0, 9999) g where pin_confere(lpad(g::text, 4, '0'))");
+  ok("ATAQUE: força bruta 0000..9999 acha o PIN", !r.erro && Number(r.v) === 0, r.erro ? curto(r.erro) : `acertos ${r.v}`);
+  r = await pg_("select count(*)::int r from audit_log where acao = 'pin_bloqueado' and alvo = $1", [op3]);
+  ok("força bruta gera 1 bloqueio no audit_log (não 2.000)", Number(r.v) === 1, r.erro ? curto(r.erro) : String(r.v));
   });
 
   // ITENS-SEGUINTES
