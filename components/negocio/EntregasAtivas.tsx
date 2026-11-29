@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import NegocioShell from "./NegocioShell";
 import { Icon } from "../Icons";
+import CodigoEntregaLoja from "./CodigoEntregaLoja";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money } from "@/lib/precos";
 
@@ -74,6 +75,7 @@ export default function EntregasAtivas() {
                 <div className="p"><span className="m" /><div><div className="a">{e.coleta}</div><div className="s">coleta</div></div></div>
                 <div className="p"><span className="m d" /><div><div className="a">{e.entrega}</div><div className="s">entrega</div></div></div>
               </div>
+              <CodigoEntregaLoja pedidoId={e.id} status={e.status} compacto />
               <div className="ea99-pe">
                 {e.entregador ? <span className="c99-av">{iniciais(e.entregador)}</span> : <span className="c99-av"><Icon name="spinner" /></span>}
                 <div className="ea99-quem">

@@ -14,6 +14,7 @@ import ChatBox from "../Chat";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { useTetoProtecao } from "@/lib/protecao";
 import { Icon } from "../Icons";
+import CodigoEntregaLoja from "./CodigoEntregaLoja";
 import MapaAoVivo from "../MapaAoVivo";
 import { useChatAuth } from "@/lib/chat";
 import { usePosicaoAoVivo } from "@/lib/realtime";
@@ -709,6 +710,8 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
         <div><b>{minEta ?? "—"}</b><span>{chegaAs ? `min · chega ${chegaAs}` : "minutos"}</span></div>
         <div><b>{kmEta ?? "—"}</b><span>km restantes</span></div>
       </div>
+
+      {real && pedido && <CodigoEntregaLoja pedidoId={pedido.id} status={real.status} />}
 
       <div className="lj99-timeline">
         {STEPS.map((st, i) => {

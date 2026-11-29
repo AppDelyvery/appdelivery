@@ -50,6 +50,11 @@ try {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0072_onda1_blindagem.sql", import.meta.url), "utf8"));
     console.log("# 0072 aplicada DENTRO da transação (vai ser desfeita)\n");
   }
+  // 0080 (código de entrega pra loja): enquanto não estiver no banco, entra só nesta transação (pré-voo, ROLLBACK)
+  if (!(await one("select to_regprocedure('public.codigo_entrega_loja(uuid)') r")).r) {
+    await c.query(readFileSync(new URL("../../../supabase/migrations/0080_codigo_entrega_loja.sql", import.meta.url), "utf8"));
+    console.log("# 0080 ainda não está no banco: aplicada DENTRO da transação (vai ser desfeita)\n");
+  }
 
   // ── fixture (como postgres, dentro da transação) ──
   const est = await one(`select e.id, e.profile_id from estabelecimentos e
@@ -60,6 +65,18 @@ try {
     order by en.created_at limit 1`);
   ids.lojista = est.profile_id; ids.entregador = ent.profile_id;
   ids.admin = (await one("select id from profiles where role = 'admin' limit 1")).id;
+  const estB = await one(`select e.id, e.profile_id from estabelecimentos e where e.profile_id is not null and e.id <> $1
+    and e.profile_id <> $2 and not exists (select 1 from entregadores x where x.profile_id = e.profile_id)
+    and not exists (select 1 from estabelecimento_membros mb where mb.profile_id = e.profile_id and mb.estabelecimento_id = $1)
+    order by e.created_at limit 1`, [est.id, est.profile_id]);
+  ids.lojaB = estB.profile_id;
+  // membro (operador) da loja A: um perfil que não é dono de loja nem entregador
+  ids.membro = (await one(`select p.id from profiles p where p.id not in ($1, $2, $3, $4)
+    and not exists (select 1 from estabelecimentos x where x.profile_id = p.id)
+    and not exists (select 1 from entregadores x where x.profile_id = p.id) order by p.id limit 1`,
+    [est.profile_id, ent.profile_id, ids.admin, estB.profile_id])).id;
+  await c.query(`insert into estabelecimento_membros (estabelecimento_id, profile_id, papel, ativo) values ($1, $2, 'operador', true)
+    on conflict (estabelecimento_id, profile_id) do update set ativo = true`, [est.id, ids.membro]);
   await c.query("update estabelecimentos set saldo_carteira = 1000 where id = $1", [est.id]);
   await c.query("update entregadores set status = 'aprovado', asaas_subconta_id = null where id = $1", [ent.id]);
   // a montagem põe 3 pedidos ativos no mesmo entregador (testa permissão, não concorrência): o índice
@@ -103,6 +120,25 @@ try {
     `select codigo_entrega from pedidos where id = ${P(pCol)}`, "bloqueia");
   await caso("lojista lê o código de entrega", "lojista",
     `select codigo_entrega from pedidos where id = ${P(pCol)}`, "bloqueia");
+
+  console.log("\n## R1b · código de entrega pra loja (0080: codigo_entrega_loja)");
+  const pBus = await novoPedido("buscando");
+  const cod = (o) => `select 1 where codigo_entrega_loja(${P(o)}) = '4321'`; // linha só se o código vazou
+  await caso("loja A lê o código do próprio pedido aceito", "lojista", cod(pAce), "ok");
+  await caso("loja A lê o código do próprio pedido coletado", "lojista", cod(pCol), "ok");
+  await caso("membro ativo da loja A lê o código", "membro", cod(pCol), "ok");
+  await caso("loja B lê o código do pedido coletado da loja A", "lojaB", cod(pCol), "nada");
+  await caso("loja B lê o código do pedido aceito da loja A", "lojaB", cod(pAce), "nada");
+  await caso("entregador da corrida lê o código pela RPC da loja", "entregador", cod(pCol), "nada");
+  await caso("anon executa a RPC do código", "anon", `select codigo_entrega_loja(${P(pCol)})`, "bloqueia");
+  await caso("loja A lê o código antes do aceite (buscando)", "lojista", cod(pBus), "nada");
+  await caso("loja A lê o código depois de entregue", "lojista", cod(pEnt), "nada");
+  if (alheio.id) await caso("loja A lê o código de pedido de outra loja", "lojista",
+    `select 1 where codigo_entrega_loja(${P(alheio)}) is not null`, "nada");
+  await caso("membro DESATIVADO da loja A lê o código", "postgres",
+    `update estabelecimento_membros set ativo = false where profile_id = '${ids.membro}' and estabelecimento_id = '${est.id}';
+     select set_config('request.jwt.claims', '{"sub":"${ids.membro}","role":"authenticated"}', true);
+     set local role authenticated; ${cod(pCol)}`, "nada");
 
   console.log("\n## R2 · flag de sistema forjada (set_config)");
   await caso("entregador liga app.via_registrar e marca 'entregue'", "entregador",

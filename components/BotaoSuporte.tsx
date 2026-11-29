@@ -6,9 +6,23 @@ import { Icon } from "./Icons";
 const TIPOS = ["Atraso", "Extravio / não chegou", "Avaria", "Cobrança", "Outro"];
 
 // Botão genérico de suporte. onEnviar devolve "ok" ou um motivo. Serve pras 3 pontas.
-export default function BotaoSuporte({ onEnviar }: { onEnviar: (tipo: string, descricao: string) => Promise<string> }) {
+export default function BotaoSuporte({
+  onEnviar,
+  rotulo = "Suporte / reportar problema",
+  titulo = "Reportar problema",
+  tipos = TIPOS,
+  aviso,
+  menu,
+}: {
+  onEnviar: (tipo: string, descricao: string) => Promise<string>;
+  rotulo?: string;
+  titulo?: string;
+  tipos?: string[];
+  aviso?: string;
+  menu?: boolean; // gatilho no formato de item do menu "Mais" (c99-op)
+}) {
   const [aberto, setAberto] = useState(false);
-  const [tipo, setTipo] = useState(TIPOS[0]);
+  const [tipo, setTipo] = useState(tipos[0]);
   const [desc, setDesc] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -32,9 +46,13 @@ export default function BotaoSuporte({ onEnviar }: { onEnviar: (tipo: string, de
   };
 
   if (!aberto)
-    return (
+    return menu ? (
+      <button className="c99-op dg" onClick={() => setAberto(true)}>
+        <Icon name="alert" /> {rotulo} <Icon name="chev" className="chev" />
+      </button>
+    ) : (
       <button className="btn btn-ghost" onClick={() => setAberto(true)}>
-        <Icon name="shield" /> Suporte / reportar problema
+        <Icon name="shield" /> {rotulo}
       </button>
     );
 
@@ -42,12 +60,13 @@ export default function BotaoSuporte({ onEnviar }: { onEnviar: (tipo: string, de
     <div className="card">
       <div className="card-h">
         <Icon name="shield" />
-        <h3>Reportar problema</h3>
+        <h3>{titulo}</h3>
       </div>
+      {aviso && <div style={{ fontSize: 12.5, color: "var(--ink-2)", margin: "0 0 10px", lineHeight: 1.45 }}>{aviso}</div>}
       <div className="field">
         <label>Tipo</label>
         <select className="input" value={tipo} onChange={(e) => setTipo(e.target.value)}>
-          {TIPOS.map((t) => (
+          {tipos.map((t) => (
             <option key={t}>{t}</option>
           ))}
         </select>

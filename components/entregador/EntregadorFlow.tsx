@@ -376,21 +376,37 @@ function Oferta() {
   );
 }
 
-// Cancelar a corrida pelo entregador: mesma RPC de antes (aceita coleta e rota).
+// Cancelar a corrida pelo entregador ANTES da coleta (padrão 99 Entrega / Uber Flash / Bee Delivery):
+// a RPC 0043 devolve a corrida pra fila e conta contra a confiabilidade. Devolve o erro (ou null) pra
+// tela não sair da corrida achando que cancelou quando o banco recusou.
 function useCancelarCorrida() {
   const { setView, pedidoId, setPedidoId, setColetaFoto } = useEntregador();
-  return async (motivo: string) => {
+  return async (motivo: string): Promise<string | null> => {
     const sb = getBrowserSupabase();
-    if (sb && pedidoId) await sb.rpc("cancelar_corrida_entregador", { p_pedido_id: pedidoId, p_motivo: motivo });
+    if (sb && pedidoId) {
+      const { error } = await sb.rpc("cancelar_corrida_entregador", { p_pedido_id: pedidoId, p_motivo: motivo });
+      if (error) return "Não foi possível cancelar a corrida. Tente de novo ou fale com o suporte.";
+    }
     setColetaFoto(false);
     setPedidoId(null);
     setView("disponivel");
+    return null;
   };
 }
 
-// Menu "Mais" da corrida (padrão B): endereços, ajuda e, só na Rota, cancelar, como era antes
-// do redesign. O telefone de quem recebe não aparece para o entregador (antes também não aparecia).
-function MaisCorrida({ pedido, onFechar, onCancelar }: { pedido: PedidoAtivo | null; onFechar: () => void; onCancelar?: () => void }) {
+const TIPOS_PROBLEMA_ENTREGA = [
+  "Quem recebe não atende / não foi localizado",
+  "Endereço de entrega errado",
+  "Encomenda avariada",
+  "Área de risco",
+  "Problema no veículo",
+  "Outro",
+];
+
+// Menu "Mais" da corrida (padrão B): endereços e ajuda. Antes da coleta: "Cancelar corrida".
+// Com a encomenda na mão: "Problema com a entrega", que abre chamado pro suporte (a encomenda volta
+// ao remetente pela operação; o entregador não cancela sozinho). O telefone de quem recebe não aparece.
+function MaisCorrida({ pedido, onFechar, onCancelar, problema }: { pedido: PedidoAtivo | null; onFechar: () => void; onCancelar?: () => void; problema?: boolean }) {
   const { pedidoId } = useEntregador();
   return (
     <div className="c99-veu" onClick={onFechar}>
@@ -410,7 +426,20 @@ function MaisCorrida({ pedido, onFechar, onCancelar }: { pedido: PedidoAtivo | n
         {onCancelar && (
           <>
             <div className="gh">Corrida</div>
-            <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar entrega <Icon name="chev" className="chev" /></button>
+            <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar corrida <Icon name="chev" className="chev" /></button>
+          </>
+        )}
+        {problema && pedidoId && (
+          <>
+            <div className="gh">Corrida</div>
+            <BotaoSuporte
+              rotulo="Problema com a entrega"
+              titulo="Problema com a entrega"
+              tipos={TIPOS_PROBLEMA_ENTREGA}
+              menu
+              aviso="Com a encomenda na mão, a corrida não é cancelada pelo app. O suporte fala com você e combina a devolução ao remetente."
+              onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))}
+            />
           </>
         )}
       </div>
@@ -427,6 +456,8 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
   const teto = useTetoProtecao();
   const [aviso, setAviso] = useState<number | null>(null); // distância em metros se longe
   const [mais, setMais] = useState(false);
+  const [cancelar, setCancelar] = useState(false);
+  const cancelarCorrida = useCancelarCorrida();
 
   const colLat = pedido?.coleta_lat ?? null;
   const colLng = pedido?.coleta_lng ?? null;
@@ -522,7 +553,21 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
         <div className="c99-dica">A foto na coleta entra na trilha de auditoria da encomenda.</div>
       </div>
       {aviso != null && <AvisoForaDoLocal distancia={aviso} acao="registrar a coleta" onConfirmar={() => void executar()} onCancelar={() => setAviso(null)} />}
-      {mais && <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} />}
+      {mais && (coletaFoto
+        ? <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} problema />
+        : <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />)}
+      {cancelar && (
+        <CancelarCorrida
+          titulo="Cancelar corrida"
+          aviso="Cancelar depois de aceitar conta na sua confiabilidade. A corrida volta para outros entregadores."
+          onConfirmar={async (m) => {
+            const e = await cancelarCorrida(m);
+            setCancelar(false);
+            if (e) setErro(e);
+          }}
+          onFechar={() => setCancelar(false)}
+        />
+      )}
     </>
   );
 }
@@ -531,9 +576,7 @@ function Rota({ pedido }: { pedido: PedidoAtivo | null }) {
   const { done, eta, distKm, setView } = useEntregador();
   const pcSim = priceCalc("moto", distKm);
   const ganho = pedido?.preco_entregador ?? pcSim.driver;
-  const [cancelar, setCancelar] = useState(false);
   const [mais, setMais] = useState(false);
-  const cancelarCorrida = useCancelarCorrida();
 
   return (
     <>
@@ -564,8 +607,7 @@ function Rota({ pedido }: { pedido: PedidoAtivo | null }) {
         )}
         <div className="c99-dica">O GPS do seu celular alimenta o mapa do cliente em tempo real.</div>
       </div>
-      {mais && <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
-      {cancelar && <CancelarCorrida onConfirmar={async (m) => { setCancelar(false); await cancelarCorrida(m); }} onFechar={() => setCancelar(false)} />}
+      {mais && <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} problema />}
     </>
   );
 }

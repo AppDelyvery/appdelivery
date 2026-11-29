@@ -19,11 +19,13 @@ export default function CancelarCorrida({
   onFechar,
   motivos = MOTIVOS_ENTREGADOR,
   titulo = "Cancelar entrega",
+  aviso,
 }: {
   onConfirmar: (motivo: string) => void | Promise<void>;
   onFechar: () => void;
   motivos?: string[];
   titulo?: string;
+  aviso?: string;
 }) {
   const MOTIVOS = motivos;
   const [sel, setSel] = useState<string | null>(null);
@@ -48,6 +50,12 @@ export default function CancelarCorrida({
           <div style={{ fontSize: 16, fontWeight: 800 }}>{titulo}</div>
           <button className="btn btn-ghost" style={{ width: "auto", padding: "6px 11px" }} onClick={onFechar}><Icon name="stop" /></button>
         </div>
+        {aviso && (
+          <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginBottom: 12 }}>
+            <Icon name="alert" />
+            <div>{aviso}</div>
+          </div>
+        )}
         <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 12 }}>Conte o motivo — fica registrado pra operação.</div>
 
         {MOTIVOS.map((m) => (
