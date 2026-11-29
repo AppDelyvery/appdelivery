@@ -45,7 +45,7 @@ export async function POST(req: Request) {
   if (!url || !anon) return erro(500, "Backend não configurado.");
   const sb = createClient(url, anon);
 
-  const { data, error } = await sb.rpc("cotar_via_api", { p_key: chave, p_dist: distancia_km });
+  const { data, error } = await sb.rpc("cotar_via_api", { p_key: chave, p_dist: distancia_km, p_lat: cLat, p_lng: cLng });
   if (error) {
     if ((error.message || "").includes("chave invalida")) return erro(401, "Chave de API inválida.");
     if ((error.message || "").includes("limite")) return erro(429, "Muitas requisições. Aguarde 1 minuto.");
@@ -53,10 +53,12 @@ export async function POST(req: Request) {
     return erro(500, "Erro interno. Tente de novo em instantes.");
   }
 
-  const c = data as { distancia_km: number; moto: { total: number }; carro: { total: number }; van: { total: number } };
+  const c = data as { distancia_km: number; bonus_chuva?: number; moto: { total: number }; carro: { total: number }; van: { total: number } };
   return Response.json({
     ok: true,
     distancia_km,
+    // bônus chuva no ponto de coleta (0087): já somado em cada preco_total; vale o travado no pedido
+    bonus_chuva: Number(c.bonus_chuva ?? 0),
     opcoes: [
       { veiculo: "moto", preco_total: c.moto.total },
       { veiculo: "carro", preco_total: c.carro.total },

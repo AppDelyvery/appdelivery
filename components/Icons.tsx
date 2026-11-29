@@ -6,7 +6,7 @@ export type IconName =
   | "building" | "moto" | "chart" | "shield" | "check" | "checkThin"
   | "clock" | "pin" | "camera" | "pen" | "play" | "stop" | "refresh"
   | "pkg" | "star" | "upload" | "download" | "card" | "car" | "user" | "spinner"
-  | "arrow" | "send" | "money" | "list" | "bolt" | "van" | "menu" | "layers" | "report" | "target"
+  | "arrow" | "send" | "money" | "list" | "bolt" | "rain" | "van" | "menu" | "layers" | "report" | "target"
   | "help" | "alert" | "settings"
   | "eye" | "eyeOff" | "phone" | "more" | "nav" | "chev" | "x" | "logout";
 
@@ -228,6 +228,12 @@ const ICONS: Record<IconName, (p: SVGProps<SVGSVGElement>) => React.ReactElement
   bolt: (p) => (
     <svg viewBox="0 0 24 24" {...stroke} {...p}>
       <polygon points="13 2 3 14 12 14 11 22 21 10 12 10" />
+    </svg>
+  ),
+  rain: (p) => (
+    <svg viewBox="0 0 24 24" {...stroke} {...p}>
+      <path d="M20 16.6A5 5 0 0 0 18 7h-1.3A8 8 0 1 0 4 15.3" />
+      <path d="M8 19v2" /><path d="M8 13v2" /><path d="M16 19v2" /><path d="M16 13v2" /><path d="M12 21v2" /><path d="M12 15v2" />
     </svg>
   ),
   van: (p) => (

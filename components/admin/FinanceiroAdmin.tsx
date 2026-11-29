@@ -7,7 +7,7 @@ import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money } from "@/lib/precos";
 import { baixarCSV } from "@/lib/csv";
 
-type Ped = { status: string; preco_plataforma: number | null; preco_entregador: number | null; entregadores: { nome: string } | null };
+type Ped = { status: string; preco_plataforma: number | null; preco_entregador: number | null; bonus_chuva_valor?: number | null; entregadores: { nome: string } | null };
 type Carteira = { razao_social: string; saldo_carteira: number | null };
 
 type Comp = {
@@ -33,7 +33,7 @@ export default function FinanceiroAdmin() {
       if (!sb) return;
       const { data: cf } = await sb.rpc("composicao_financeira");
       if (cf) setComp(cf as Comp);
-      const { data } = await sb.from("pedidos").select("status,preco_plataforma,preco_entregador,entregadores(nome)");
+      const { data } = await sb.from("pedidos").select("status,preco_plataforma,preco_entregador,bonus_chuva_valor,entregadores(nome)");
       if (data) setPeds(data as unknown as Ped[]);
       const { data: c } = await sb.from("estabelecimentos").select("razao_social,saldo_carteira").order("saldo_carteira", { ascending: false });
       if (c) setCarteiras(c as Carteira[]);
@@ -47,6 +47,8 @@ export default function FinanceiroAdmin() {
     if (!nome || (p.preco_entregador ?? 0) <= 0) continue; // ignora entregue sem entregador/preço (dado órfão)
     porEntregador.set(nome, (porEntregador.get(nome) ?? 0) + (p.preco_entregador ?? 0));
   }
+  // bônus chuva repassado (0087): sai da loja e vai 100% pro entregador, fora do take
+  const bonusChuvaTotal = entregues.reduce((s, p) => s + (p.bonus_chuva_valor ?? 0), 0);
   const repasses = [...porEntregador.entries()].sort((a, b) => b[1] - a[1]);
   const topRep = repasses.slice(0, 8);
   const maxRep = topRep.length ? topRep[0][1] : 1;
@@ -119,6 +121,7 @@ export default function FinanceiroAdmin() {
         <Kpi icon="moto" valor={money(comp?.saques_total ?? 0)} label={`Saques — saída (${comp?.n_saques ?? 0})`} />
         <Kpi icon="money" valor={money(comp?.fretes_entregues ?? 0)} label={`Fretes movimentados (${comp?.n_entregues ?? 0})`} />
         <Kpi icon="checkThin" valor={money(comp?.saques_processando ?? 0)} label="Saques em processamento" />
+        <Kpi icon="rain" valor={money(bonusChuvaTotal)} label="Bônus chuva repassado (fora do take)" />
       </div>
 
       {/* ───────── Barras: top entregadores por repasse ───────── */}

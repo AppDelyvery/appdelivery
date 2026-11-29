@@ -11,6 +11,7 @@ export type OfertaAtual = {
   expira_at: string;
   segundos: number;
   preco_entregador: number | null;
+  bonus_chuva?: number | null; // 0087: já incluso no preco_entregador
   vehicle_type: string;
   coleta_endereco: string;
   coleta_lat: number | null;

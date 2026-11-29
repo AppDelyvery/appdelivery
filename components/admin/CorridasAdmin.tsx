@@ -16,6 +16,7 @@ type Corrida = {
   preco_total: number | null;
   preco_entregador: number | null;
   preco_plataforma: number | null;
+  bonus_chuva_valor?: number | null;
   vehicle_type: string;
   distancia_km: number | null;
   valor_declarado: number | null;
@@ -60,7 +61,7 @@ export default function CorridasAdmin() {
       if (!sb) return;
       const { data } = await sb
         .from("pedidos")
-        .select("id,status,coleta_endereco,entrega_endereco,preco_total,preco_entregador,preco_plataforma,vehicle_type,distancia_km,valor_declarado,descricao,created_at,aceito_at,coletado_at,entregue_at,estabelecimentos(razao_social),entregadores(nome)")
+        .select("id,status,coleta_endereco,entrega_endereco,preco_total,preco_entregador,preco_plataforma,bonus_chuva_valor,vehicle_type,distancia_km,valor_declarado,descricao,created_at,aceito_at,coletado_at,entregue_at,estabelecimentos(razao_social),entregadores(nome)")
         .order("created_at", { ascending: false });
       if (data) setCorridas(data as unknown as Corrida[]);
     })();
@@ -205,7 +206,8 @@ function Drawer({ c, comp, onClose }: { c: Corrida; comp: Comprovante[]; onClose
         <div className="card">
           <div className="card-h"><Icon name="money" /><h3>Valores</h3></div>
           <div className="price-line"><span>Frete total</span><span>{money(c.preco_total ?? 0)}</span></div>
-          <div className="price-line"><span>Entregador (80%)</span><span>{money(c.preco_entregador ?? 0)}</span></div>
+          <div className="price-line"><span>{(c.bonus_chuva_valor ?? 0) > 0 ? "Entregador (80% + bônus chuva)" : "Entregador (80% ou piso)"}</span><span>{money(c.preco_entregador ?? 0)}</span></div>
+          {(c.bonus_chuva_valor ?? 0) > 0 && <div className="price-line"><span>Bônus chuva (100% do entregador, pago pela loja)</span><span>{money(c.bonus_chuva_valor ?? 0)}</span></div>}
           <div className="price-line"><span>Plataforma (take rate)</span><span>{money(c.preco_plataforma ?? 0)}</span></div>
         </div>
 

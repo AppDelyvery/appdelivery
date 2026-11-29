@@ -149,7 +149,7 @@ export default function CarteiraEntregador() {
             </tbody>
           </table>
         )}
-        <p className="hint">Você recebe 80% do frete de cada entrega concluída; o valor entra no saldo e você saca quando quiser.</p>
+        <p className="hint">Você recebe 80% do frete de cada entrega concluída (nunca menos que o piso), mais 100% do bônus chuva quando houver; o valor entra no saldo e você saca quando quiser.</p>
       </div>
 
       {modal && (

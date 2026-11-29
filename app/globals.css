@@ -640,6 +640,11 @@ tr:hover td { background: var(--bg); }
 .e99-cnt { margin-left: auto; min-width: 52px; height: 32px; border-radius: 10px; background: var(--brand-light); color: var(--brand); font-weight: 850; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
 .e99-val { font-size: 52px; font-weight: 900; letter-spacing: -.03em; line-height: 1; color: var(--ink); margin-top: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .e99-val-s { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.e99-bonus { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; color: var(--go); background: color-mix(in srgb, var(--go) 12%, transparent); }
+.e99-bonus svg { width: 15px; height: 15px; }
+.lj99-resumo .ln.bonus-chuva span { display: inline-flex; align-items: center; gap: 6px; }
+.lj99-resumo .ln.bonus-chuva b { color: var(--go); }
+.lj99-resumo .ln.bonus-chuva svg { width: 15px; height: 15px; }
 .e99-tm { height: 6px; border-radius: 3px; background: var(--brand-light); overflow: hidden; margin: 12px 0 12px; }
 .e99-tm i { display: block; height: 100%; background: var(--brand); border-radius: 3px; transition: width .5s linear; }
 .e99-rpts .p { display: flex; gap: 12px; position: relative; padding-bottom: 12px; }

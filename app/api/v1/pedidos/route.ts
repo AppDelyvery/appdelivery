@@ -84,7 +84,7 @@ export async function POST(req: Request) {
     return erro(500, "Erro interno. Tente de novo em instantes.");
   }
 
-  const r = data as { pedido_id: string; tracking_token: string; preco_total: number; vehicle_type: string };
+  const r = data as { pedido_id: string; tracking_token: string; preco_total: number; bonus_chuva?: number; vehicle_type: string };
   const origem = new URL(req.url).origin;
   return Response.json({
     ok: true,
@@ -93,6 +93,7 @@ export async function POST(req: Request) {
     rastreio_url: `${origem}/rastreio/${r.tracking_token}`,
     veiculo: r.vehicle_type,
     preco_total: r.preco_total,
+    bonus_chuva: Number(r.bonus_chuva ?? 0), // já incluso no preco_total (0087)
     distancia_km,
   }, { status: 201 });
 }

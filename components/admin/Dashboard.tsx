@@ -5,6 +5,7 @@ import AdminShell from "./AdminShell";
 import { Icon, type IconName } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money } from "@/lib/precos";
+import ClimaPainel from "./ClimaPainel";
 
 type Pedido = {
   id: string;
@@ -108,6 +109,9 @@ export default function Dashboard() {
           })}
         </div>
       </div>
+
+      {/* bônus chuva ligado / fonte de clima fora (0087) */}
+      <ClimaPainel compacto />
 
       {/* KPIs — hierarquia por acento */}
       <div className="kpis">

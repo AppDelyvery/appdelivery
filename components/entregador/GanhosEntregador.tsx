@@ -13,6 +13,7 @@ type Ped = {
   coleta_endereco: string;
   entrega_endereco: string;
   preco_entregador: number | null;
+  bonus_chuva_valor?: number | null;
   entregue_at: string | null;
   created_at: string;
 };
@@ -33,7 +34,7 @@ export default function GanhosEntregador() {
       if (!sb) return;
       const { data } = await sb
         .from("pedidos")
-        .select("id,status,coleta_endereco,entrega_endereco,preco_entregador,entregue_at,created_at")
+        .select("id,status,coleta_endereco,entrega_endereco,preco_entregador,bonus_chuva_valor,entregue_at,created_at")
         .order("created_at", { ascending: false });
       if (data) setPeds(data as Ped[]);
       setCarregando(false);
@@ -77,14 +78,14 @@ export default function GanhosEntregador() {
               {entregues.map((p) => (
                 <tr key={p.id}>
                   <td className="td-name" style={{ fontSize: 12.5, minWidth: 140, whiteSpace: "normal", lineHeight: 1.35 }}>{p.coleta_endereco} → {p.entrega_endereco}</td>
-                  <td style={{ fontWeight: 700, color: "var(--go)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(p.preco_entregador ?? 0)}</td>
+                  <td style={{ fontWeight: 700, color: "var(--go)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(p.preco_entregador ?? 0)}{(p.bonus_chuva_valor ?? 0) > 0 && <div style={{ fontSize: 11, fontWeight: 600, color: "var(--muted)" }}>inclui bônus chuva {fmt(p.bonus_chuva_valor ?? 0)}</div>}</td>
                   <td style={{ color: "var(--muted)", fontSize: 12 }}>{dt(p.entregue_at)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        <p className="hint">Você recebe 80% do frete de cada entrega concluída. O valor entra no saldo da sua <b>Carteira</b>, onde você saca por Pix.</p>
+        <p className="hint">Você recebe 80% do frete de cada entrega concluída (nunca menos que o piso), mais 100% do bônus chuva quando houver. O valor entra no saldo da sua <b>Carteira</b>, onde você saca por Pix.</p>
       </div>
     </EntregadorShell>
   );

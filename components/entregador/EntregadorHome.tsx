@@ -255,6 +255,9 @@ export default function EntregadorHome() {
                 </div>
                 <div className="e99-val">{money(oferta.preco_entregador ?? 0)}</div>
                 <div className="e99-val-s">já é o seu líquido, com a taxa descontada</div>
+                {(oferta.bonus_chuva ?? 0) > 0 && (
+                  <div className="e99-bonus"><Icon name="rain" /> inclui bônus chuva +{money(oferta.bonus_chuva ?? 0)}</div>
+                )}
                 <div className="e99-tm"><i style={{ width: `${frac * 100}%` }} /></div>
                 <div className="e99-rpts">
                   <div className="p"><span className="m" /><div><div className="a">{oferta.coleta_endereco}</div><div className="s">{dc != null ? `coleta · ${km1(dc)} km de você` : "coleta"}</div></div></div>
