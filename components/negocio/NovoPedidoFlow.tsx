@@ -20,7 +20,7 @@ import { abrirDisputa } from "@/actions/disputas";
 import { registerPush } from "@/lib/push";
 import { prepararSomStatus, liberarSomStatus, tocarSomStatus } from "@/lib/somStatus";
 import { hasSupabase } from "@/lib/integracoes";
-import { money, PRICE, priceCalc, faixaDoVeiculo, VEICULOS } from "@/lib/precos";
+import { money, PRICE, priceCalc, faixaDoVeiculo, VEICULOS, type Veiculo } from "@/lib/precos";
 import { STEPS } from "@/lib/rota";
 import { fetchDirections } from "@/lib/mapbox";
 import { useEntrega, type NegocioView } from "./EntregaContext";
@@ -132,17 +132,34 @@ export default function NovoPedidoFlow() {
     },
   ];
 
+  const topo = topoAcompanhamento(view, statusReal);
+
   return (
     <AppShell title={TITLES[view]} nav={nav} demo="negocio">
       {toastStatus && (
         <div className="status-toast"><Icon name="checkThin" /> {toastStatus}</div>
       )}
-      <div className="panel">
-        {view === "form" && <FormScreen coleta={coleta} setColeta={setColeta} entrega={entrega} setEntrega={setEntrega} />}
-        {view === "matching" && <MatchingScreen />}
-        {view === "tracking" && <TrackingScreen real={statusReal} posReal={posReal} entrega={entrega} />}
-        {view === "done" && <DoneScreen />}
-      </div>
+      {view === "form" ? (
+        <FormScreen coleta={coleta} setColeta={setColeta} entrega={entrega} setEntrega={setEntrega} />
+      ) : (
+        <>
+          {topo && (
+            <div className="lj99-topo">
+              <span className={`i${topo.go ? " go" : ""}`}><Icon name={topo.ic} /></span>
+              <div style={{ minWidth: 0 }}>
+                <div className="cab">{topo.cab}</div>
+                <div className="t">{topo.t}</div>
+                <div className="s">#{pedido ? pedido.id.slice(0, 8) : "4821"}{entrega ? ` · ${entrega.endereco}` : ""}</div>
+              </div>
+            </div>
+          )}
+          <div className="panel lj99">
+            {view === "matching" && <MatchingScreen />}
+            {view === "tracking" && <TrackingScreen real={statusReal} posReal={posReal} entrega={entrega} />}
+            {view === "done" && <DoneScreen />}
+          </div>
+        </>
+      )}
       {view === "form" ? (
         <MapaAoVivo preview origem={coleta} destino={entrega} idleLabel="Escolha o destino — a rota sai do seu negócio" frac={0} running={false} done={false} eta={{ min: 0, km: "" }} />
       ) : (
@@ -150,6 +167,23 @@ export default function NovoPedidoFlow() {
       )}
     </AppShell>
   );
+}
+
+// Cartão flutuante sobre o mapa no acompanhamento (padrão 99): fase + previsão.
+function topoAcompanhamento(view: NegocioView, real: StatusNeg | null): { ic: "moto" | "pkg" | "check" | "spinner"; cab: string; t: string; go?: boolean } | null {
+  if (view === "matching") return { ic: "spinner", cab: "Pedido criado", t: "Procurando entregador" };
+  if (view === "done") return { ic: "check", cab: "Entrega concluída", t: "Comprovante registrado", go: true };
+  if (!real) return null;
+  switch (real.status) {
+    case "buscando": return { ic: "spinner", cab: "Pedido criado", t: "Procurando entregador" };
+    case "aceito":
+    case "a_caminho_coleta": return { ic: "moto", cab: "Entregador a caminho", t: "Indo buscar a encomenda" };
+    case "coletado":
+    case "a_caminho_entrega": return { ic: "moto", cab: "A caminho da entrega", t: "Encomenda coletada", go: true };
+    case "entregue": return { ic: "check", cab: "Entregue", t: "Entrega concluída", go: true };
+    case "cancelado": return { ic: "pkg", cab: "Pedido cancelado", t: "Esta entrega foi cancelada" };
+    default: return null;
+  }
 }
 
 function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
@@ -171,6 +205,9 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   const [negocioEndereco, setNegocioEndereco] = useState<Lugar | null>(null);
   const [saldo, setSaldo] = useState<number | null>(null); // só carregado pra dono/gerente
   const [pleno, setPleno] = useState(false);
+  const [passo, setPasso] = useState<"destino" | "veiculo" | "confirmar">("destino");
+  const [trocarColeta, setTrocarColeta] = useState(false);
+  const [recentes, setRecentes] = useState<{ endereco: string; lat: number; lng: number; nome: string | null }[]>([]);
 
   // coleta semi-automática + saldo: começa do endereço cadastrado do negócio (só semeia se ainda
   // não escolheu); carrega o saldo apenas pra dono/gerente (operador não vê financeiro).
@@ -185,6 +222,17 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
         setNegocioEndereco(lugar);
         setColeta((c) => c ?? lugar);
       }
+      // recentes: últimos destinos do próprio negócio (colunas já liberadas em pedidos; RLS limita ao negócio)
+      const { data: ult } = await sb.from("pedidos").select("entrega_endereco,entrega_lat,entrega_lng,cliente_final_nome").order("created_at", { ascending: false }).limit(15);
+      const vistos = new Set<string>();
+      const recs: { endereco: string; lat: number; lng: number; nome: string | null }[] = [];
+      for (const r of (ult ?? []) as { entrega_endereco: string | null; entrega_lat: number | null; entrega_lng: number | null; cliente_final_nome: string | null }[]) {
+        if (!r.entrega_endereco || r.entrega_lat == null || r.entrega_lng == null || vistos.has(r.entrega_endereco)) continue;
+        vistos.add(r.entrega_endereco);
+        recs.push({ endereco: r.entrega_endereco, lat: r.entrega_lat, lng: r.entrega_lng, nome: r.cliente_final_nome });
+        if (recs.length === 3) break;
+      }
+      setRecentes(recs);
       const { data: papel } = await sb.rpc("meu_papel_negocio");
       if (papel === "dono" || papel === "gerente") {
         setPleno(true);
@@ -204,6 +252,9 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
     })();
     return () => { vivo = false; };
   }, [coleta, entrega]);
+
+  // celular: sem destino, a folha fica no passo 1
+  const passoEf = entrega ? passo : "destino";
 
   const distReal = rota?.distKm ?? distKm;
   const durReal = rota?.durMin ?? durMin;
@@ -258,171 +309,233 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
     }
   }
 
-  return (
-    <>
-      <div className="card">
-        <div className="card-h">
-          <Icon name="send" />
-          <h3>Solicitar entrega</h3>
-        </div>
-        <AddressAutocomplete label="Local de coleta" valor={coleta} onSelecionar={setColeta} placeholder="Ex.: Ótica Visão Center, Q.104 Norte" complemento={false} />
-        {coleta && negocioEndereco && coleta.endereco === negocioEndereco.endereco ? (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: -4, marginBottom: 10, flexWrap: "wrap" }}>
-            <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>
-              <Icon name="building" /> Saindo do endereço do seu negócio
-            </span>
-            <button type="button" onClick={() => setColeta(null)} style={{ background: "none", border: "none", color: "var(--brand)", fontWeight: 700, fontSize: 12, cursor: "pointer", fontFamily: "inherit", padding: 0 }}>
-              Usar outro endereço
-            </button>
-          </div>
-        ) : !coleta && !negocioEndereco ? (
-          <div className="trust-banner" style={{ marginTop: -4, marginBottom: 10 }}>
-            <Icon name="building" />
-            <div>Defina o <Link href="/negocio/perfil" style={{ color: "var(--brand)", fontWeight: 700 }}>endereço do seu negócio</Link> pra toda entrega já sair de lá automaticamente.</div>
-          </div>
-        ) : null}
-        <AddressAutocomplete label="Local de entrega" valor={entrega} onSelecionar={setEntrega} placeholder="Ex.: Arse 122, Plano Diretor Sul" />
-        <div className="field">
-          <label>O que será enviado</label>
-          <input className="input" value={conteudo} placeholder="Ex.: Documentos, 1 par de óculos" onChange={(e) => setConteudo(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Valor declarado da encomenda</label>
-          <div className="with-icon">
-            <Icon name="money" />
-            <input className="input" value={valor} placeholder="R$ 0,00" onChange={(e) => setValor(e.target.value)} />
-          </div>
-        </div>
-        <button type="button" className="opt-row" onClick={() => setRetornar((r) => !r)}>
-          <div className="opt-txt">
-            <div className="opt-t">Entregador retorna à loja</div>
-            <div className="opt-s">Se o cliente não receber, a encomenda volta pra você</div>
-          </div>
-          <span className={`opt-switch${retornar ? " on" : ""}`}><span className="opt-knob" /></span>
-        </button>
+  const vehNome = VEICULOS.find((v) => v.id === veh)?.nome ?? "";
+  const semSaldo = pleno && saldo != null && temDestino && saldo < pc.total;
+  const coletaDoNegocio = !!coleta && !!negocioEndereco && coleta.endereco === negocioEndereco.endereco;
+  const prontoPreco = temDestino && !calculandoRota;
 
-        <div className="field">
-          <label>Paradas extras (além da entrega) · {money(PRICE.valorParadaExtra)} cada</label>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <button type="button" className="btn" style={{ width: "auto", padding: "6px 14px", fontSize: 16 }} onClick={() => setParadasExtras((n) => Math.max(0, n - 1))} aria-label="Menos paradas">−</button>
-            <span style={{ fontWeight: 700, minWidth: 24, textAlign: "center" }}>{paradasExtras}</span>
-            <button type="button" className="btn" style={{ width: "auto", padding: "6px 14px", fontSize: 16 }} onClick={() => setParadasExtras((n) => Math.min(MAX_PARADAS, n + 1))} aria-label="Mais paradas">+</button>
-          </div>
-        </div>
-
-        <div className="field">
-          <label>Espera prevista na coleta · {money(PRICE.valorEsperaBloco)} a cada {PRICE.esperaBlocoMin} min</label>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <button type="button" className="btn" style={{ width: "auto", padding: "6px 14px", fontSize: 16 }} onClick={() => setMinutosEspera((n) => Math.max(0, n - PRICE.esperaBlocoMin))} aria-label="Menos espera">−</button>
-            <span style={{ fontWeight: 700, minWidth: 56, textAlign: "center" }}>{minutosEspera} min</span>
-            <button type="button" className="btn" style={{ width: "auto", padding: "6px 14px", fontSize: 16 }} onClick={() => setMinutosEspera((n) => Math.min(MAX_ESPERA_MIN, n + PRICE.esperaBlocoMin))} aria-label="Mais espera">+</button>
-          </div>
+  const pontos = (
+    <div className="e99-rpts lj99-rpts">
+      <div className="p">
+        <span className="m" />
+        <div style={{ minWidth: 0 }}>
+          <div className="a">{coleta?.endereco ?? "Escolha a coleta"}</div>
+          <div className="s">coleta</div>
         </div>
       </div>
+      <div className="p">
+        <span className="m d" />
+        <div style={{ minWidth: 0 }}>
+          <div className="a">{entrega?.endereco ?? "Escolha a entrega"}</div>
+          <div className="s">entrega{prontoPreco ? ` · ${km1(distReal)} km` : ""}</div>
+        </div>
+      </div>
+    </div>
+  );
 
-      {!temDestino ? (
-        <div className="card" style={{ textAlign: "center", color: "var(--muted)", padding: "20px 14px" }}>
-          <Icon name="pin" />
-          <p style={{ margin: "8px 0 0", fontWeight: 600, fontSize: 13.5 }}>Escolha o <b>local de entrega</b> pra ver o veículo e o preço.</p>
-        </div>
-      ) : calculandoRota ? (
-        <div className="card" style={{ textAlign: "center", color: "var(--muted)", padding: "20px 14px" }}>
-          <p style={{ margin: 0, fontWeight: 600, fontSize: 13.5 }}>Calculando a rota…</p>
-        </div>
-      ) : (
-        <>
-          <div className="card">
-            <div className="card-h">
-              <Icon name="moto" />
-              <h3>Escolha o veículo</h3>
-              <span className="right">{km1(distReal)} km</span>
+  return (
+    <>
+      <div className="panel lj99" data-passo={passoEf}>
+        {/* 1 · destino */}
+        <section className="lj-s" data-s="destino">
+          <h2 className="so-cel">Para onde vai a encomenda?</h2>
+          <h2 className="so-pc">Nova entrega</h2>
+          <p className="sub so-pc">Solicitar entrega</p>
+          {coletaDoNegocio && !trocarColeta ? (
+            <div className="lj99-saindo">
+              <span className="m" />
+              <span className="tx">Saindo de <b>{coleta!.endereco}</b></span>
+              <button type="button" className="lnk" onClick={() => { setTrocarColeta(true); setColeta(null); }}>Usar outro endereço</button>
             </div>
-            {VEICULOS.map((v) => {
-              const p = priceCalc(v.id, distReal);
-              return (
-                <button key={v.id} type="button" className={`veh-card${veh === v.id ? " sel" : ""}`} onClick={() => setVeh(v.id)}>
-                  <span className="veh-ic"><Icon name={v.id === "carro" ? "car" : v.id === "van" ? "van" : "moto"} /></span>
-                  <span className="veh-meta">
-                    <span className="veh-n">{v.nome}</span>
-                    <span className="veh-d">{v.desc}</span>
-                  </span>
-                  <span className="veh-p">{money(p.total)}</span>
+          ) : (
+            <>
+              <AddressAutocomplete label="Local de coleta" valor={coleta} onSelecionar={setColeta} placeholder="Ex.: Ótica Visão Center, Q.104 Norte" complemento={false} />
+              {negocioEndereco && !coletaDoNegocio ? (
+                <button type="button" className="lnk lj99-volta" onClick={() => { setTrocarColeta(false); setColeta(negocioEndereco); }}>
+                  <Icon name="building" /> Sair do endereço do meu negócio
                 </button>
-              );
-            })}
-          </div>
+              ) : !coleta && !negocioEndereco ? (
+                <div className="trust-banner" style={{ marginBottom: 10 }}>
+                  <Icon name="building" />
+                  <div>Defina o <Link href="/negocio/perfil" style={{ color: "var(--brand)", fontWeight: 700 }}>endereço do seu negócio</Link> pra toda entrega já sair de lá automaticamente.</div>
+                </div>
+              ) : null}
+            </>
+          )}
+          <AddressAutocomplete label="Local de entrega" valor={entrega} onSelecionar={setEntrega} placeholder="Endereço de entrega" />
+          {!entrega && recentes.length > 0 && (
+            <div className="lj99-recentes">
+              <div className="cab">Recentes</div>
+              {recentes.map((r) => (
+                <button type="button" key={r.endereco} className="lj99-rec" onClick={() => setEntrega({ endereco: r.endereco, lat: r.lat, lng: r.lng })}>
+                  <span className="ic"><Icon name="clock" /></span>
+                  <span className="tx">
+                    <span className="a">{r.endereco}</span>
+                    {r.nome && <span className="s">{r.nome}</span>}
+                  </span>
+                  <Icon name="chev" className="chev" />
+                </button>
+              ))}
+            </div>
+          )}
+          {entrega && (
+            <button type="button" className="btn btn-primary so-cel lj99-cta" onClick={() => setPasso("veiculo")}>
+              Escolher veículo
+            </button>
+          )}
+        </section>
 
-          <div className="card">
-            <div className="card-h">
+        {/* 2 · veículo + detalhes */}
+        <section className="lj-s" data-s="veiculo">
+          <div className="so-cel">
+            {pontos}
+            <div className="lj99-cab">Escolha o veículo</div>
+            {!temDestino ? (
+              <p className="sub">Escolha o local de entrega pra ver o veículo e o preço.</p>
+            ) : calculandoRota ? (
+              <p className="sub">Calculando a rota…</p>
+            ) : (
+              <VeiculoLista modo="cel" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} />
+            )}
+          </div>
+          <div className="lj99-cab">Detalhes da entrega</div>
+          <div className="field">
+            <label>O que será enviado</label>
+            <input className="input" value={conteudo} placeholder="Ex.: Documentos, 1 par de óculos" onChange={(e) => setConteudo(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Valor declarado da encomenda</label>
+            <div className="with-icon">
               <Icon name="money" />
-              <h3>Detalhe do {VEICULOS.find((v) => v.id === veh)?.nome}</h3>
-            </div>
-            <div className="price-line">
-              <span>Bandeirada</span>
-              <span>{money(faixaDoVeiculo(veh).base)}</span>
-            </div>
-            <div className="price-line">
-              <span>Distância · {km1(distReal)} km × {money(faixaDoVeiculo(veh).perKm)}</span>
-              <span>{money(pc.dist)}</span>
-            </div>
-            {pc.aplicouMin && (
-              <div className="price-line">
-                <span>Valor mínimo ({VEICULOS.find((v) => v.id === veh)?.nome})</span>
-                <span>{money(faixaDoVeiculo(veh).min)}</span>
-              </div>
-            )}
-            {pc.extras > 0 && (
-              <div className="price-line">
-                <span>Espera + paradas extras</span>
-                <span>{money(pc.extras)}</span>
-              </div>
-            )}
-            <div className="price-line total">
-              <span>Total</span>
-              <span>{money(pc.total)}</span>
-            </div>
-            <div className="price-sub">
-              ~{durReal} min · rota real Mapbox · entregador recebe {money(pc.driver)} ({PRICE.driverPct * 100}%)
+              <input className="input" inputMode="decimal" value={valor} placeholder="R$ 0,00" onChange={(e) => setValor(e.target.value)} />
             </div>
           </div>
-        </>
-      )}
+          <button type="button" className="opt-row" onClick={() => setRetornar((r) => !r)}>
+            <div className="opt-txt">
+              <div className="opt-t">Entregador retorna à loja</div>
+              <div className="opt-s">Se o cliente não receber, a encomenda volta pra você</div>
+            </div>
+            <span className={`opt-switch${retornar ? " on" : ""}`}><span className="opt-knob" /></span>
+          </button>
+          <div className="lj99-cont">
+            <div className="tx">
+              <div className="t">Paradas extras</div>
+              <div className="s">{money(PRICE.valorParadaExtra)} cada, além da entrega</div>
+            </div>
+            <div className="ctl">
+              <button type="button" onClick={() => setParadasExtras((n) => Math.max(0, n - 1))} aria-label="Menos paradas">−</button>
+              <b>{paradasExtras}</b>
+              <button type="button" onClick={() => setParadasExtras((n) => Math.min(MAX_PARADAS, n + 1))} aria-label="Mais paradas">+</button>
+            </div>
+          </div>
+          <div className="lj99-cont">
+            <div className="tx">
+              <div className="t">Espera na coleta</div>
+              <div className="s">{money(PRICE.valorEsperaBloco)} a cada {PRICE.esperaBlocoMin} min</div>
+            </div>
+            <div className="ctl">
+              <button type="button" onClick={() => setMinutosEspera((n) => Math.max(0, n - PRICE.esperaBlocoMin))} aria-label="Menos espera">−</button>
+              <b>{minutosEspera} min</b>
+              <button type="button" onClick={() => setMinutosEspera((n) => Math.min(MAX_ESPERA_MIN, n + PRICE.esperaBlocoMin))} aria-label="Mais espera">+</button>
+            </div>
+          </div>
+          <div className="trust-banner so-cel" style={{ marginTop: 4 }}>
+            <Icon name="shield" />
+            <div>Proteção de carga inclusa (até {money(teto)}).</div>
+          </div>
+          <div className="lj99-pe so-cel">
+            <button type="button" className="btn btn-primary lj99-cta" disabled={!prontoPreco} onClick={() => setPasso("confirmar")}>
+              Escolher {vehNome}{prontoPreco ? <> · <span className="nw">{money(pc.total)}</span></> : null}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setPasso("destino")}>Voltar</button>
+          </div>
+        </section>
 
-      {pleno && saldo != null && (
-        <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "12px 14px" }}>
-          <span style={{ fontSize: 12.5, color: "var(--muted)", fontWeight: 600 }}>Saldo em carteira</span>
-          <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <b style={{ fontVariantNumeric: "tabular-nums", color: temDestino && saldo < pc.total ? "var(--warn)" : "var(--ink)" }}>{money(saldo)}</b>
-            {temDestino && saldo < pc.total && (
-              <Link href="/negocio/carteira" className="btn btn-primary" style={{ width: "auto", padding: "6px 12px", fontSize: 12 }}>
-                <Icon name="upload" /> Recarregar
-              </Link>
-            )}
-          </span>
+        {/* 3 · confirmar */}
+        <section className="lj-s" data-s="confirmar">
+          <div className="so-cel">
+            <h2>Confirmar pedido</h2>
+            <p className="sub">Confira antes de chamar o entregador.</p>
+            {pontos}
+          </div>
+          {prontoPreco ? (
+            <div className="lj99-resumo">
+              <div className="ln"><span>Veículo</span><b>{vehNome} · ~{durReal} min</b></div>
+              <div className="ln"><span>Bandeirada</span><b>{money(faixaDoVeiculo(veh).base)}</b></div>
+              <div className="ln"><span>Distância · {km1(distReal)} km × {money(faixaDoVeiculo(veh).perKm)}</span><b>{money(pc.dist)}</b></div>
+              {pc.aplicouMin && <div className="ln"><span>Valor mínimo ({vehNome})</span><b>{money(faixaDoVeiculo(veh).min)}</b></div>}
+              {pc.extras > 0 && <div className="ln"><span>Espera + paradas extras</span><b>{money(pc.extras)}</b></div>}
+              <div className="ln tot"><span>Valor da entrega</span><b>{money(pc.total)}</b></div>
+              <div className="ln"><span>Pagamento</span><b>Saldo da carteira</b></div>
+              {pleno && saldo != null && (
+                <div className="ln"><span>Saldo depois</span><b className={semSaldo ? "neg" : ""}>{money(saldo - pc.total)}</b></div>
+              )}
+              <div className="pe">Rota real Mapbox · o entregador recebe {money(pc.driver)} ({PRICE.driverPct * 100}%)</div>
+            </div>
+          ) : (
+            <p className="sub so-pc">{calculandoRota ? "Calculando a rota…" : "Escolha o local de entrega pra ver o veículo e o preço."}</p>
+          )}
+          {pleno && saldo != null && (
+            <div className="lj99-saldo so-pc">
+              <span>Saldo em carteira</span>
+              <b className={semSaldo ? "neg" : ""}>{money(saldo)}</b>
+              <Link href="/negocio/carteira" className="btn btn-ghost"><Icon name="upload" /> Recarregar</Link>
+            </div>
+          )}
+          {semSaldo && (
+            <div className="trust-banner lj99-alerta">
+              <Icon name="alert" />
+              <div>Saldo insuficiente pra esta entrega ({money(pc.total)}). <Link href="/negocio/carteira" style={{ fontWeight: 800, color: "inherit" }}>Recarregue a carteira</Link> antes de solicitar.</div>
+            </div>
+          )}
+          {erro && (
+            <div className="trust-banner lj99-alerta">
+              <Icon name="shield" />
+              <div>{erro}</div>
+            </div>
+          )}
+          <div className="trust-banner lj99-ok so-cel">
+            <Icon name="checkThin" />
+            <div>Quem recebe acompanha pelo link de rastreio e confirma com o código de entrega.</div>
+          </div>
+          <div className="lj99-pe">
+            <SlideConfirm label={prontoPreco ? `Confirmar · ${money(pc.total)}` : "Solicitar entrega"} icon="send" color="brand" busy={enviando} disabled={!podeEnviar || semSaldo} onConfirm={solicitar} />
+            <button type="button" className="btn btn-ghost so-cel" onClick={() => setPasso("veiculo")}>Voltar</button>
+          </div>
+        </section>
+      </div>
+
+      {/* desktop: veículos como cartões sobre o mapa (padrão B) */}
+      {prontoPreco && (
+        <div className="lj99-vstrip so-pc">
+          <VeiculoLista modo="pc" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} />
         </div>
       )}
-      {pleno && saldo != null && temDestino && saldo < pc.total && (
-        <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginBottom: 12 }}>
-          <Icon name="alert" />
-          <div>Saldo insuficiente pra esta entrega ({money(pc.total)}). Recarregue a carteira antes de solicitar.</div>
-        </div>
-      )}
-      {erro && (
-        <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginBottom: 12 }}>
-          <Icon name="shield" />
-          <div>{erro}</div>
-        </div>
-      )}
-      <div className="trust-banner" style={{ marginBottom: 12 }}>
+      <div className="lj99-aviso so-pc">
         <Icon name="shield" />
         <div>Esta entrega tem <b>proteção de carga inclusa</b> (até {money(teto)}) e entregador com <b>antecedentes verificados</b>.</div>
       </div>
-      <SlideConfirm label="Solicitar entrega" icon="send" color="brand" busy={enviando} disabled={!podeEnviar || (pleno && saldo != null && temDestino && saldo < pc.total)} onConfirm={solicitar} />
-      <p className="hint">
-        O preço é calculado pela fórmula km + coleta + paradas,
-        <br />
-        igual aos grandes players — só que aqui com entregador verificado.
-      </p>
+    </>
+  );
+}
+
+function VeiculoLista({ modo, veh, setVeh, distKm, durMin }: { modo: "cel" | "pc"; veh: Veiculo; setVeh: (v: Veiculo) => void; distKm: number; durMin: number }) {
+  return (
+    <>
+      {VEICULOS.map((v) => {
+        const p = priceCalc(v.id, distKm);
+        const ic = v.id === "carro" ? "car" : v.id === "van" ? "van" : "moto";
+        return (
+          <button key={v.id} type="button" className={`lj99-vc ${modo}${veh === v.id ? " sel" : ""}`} onClick={() => setVeh(v.id)} aria-pressed={veh === v.id}>
+            <span className="ic"><Icon name={ic} /></span>
+            <span className="meta">
+              <span className="n">{v.nome}</span>
+              <span className="d">{modo === "pc" ? v.desc : `~${durMin} min de rota`}</span>
+            </span>
+            <span className="p">{money(p.total)}</span>
+          </button>
+        );
+      })}
     </>
   );
 }
@@ -439,7 +552,8 @@ function MatchingScreen() {
 
   return (
     <>
-      <div className="card" style={{ textAlign: "center" }}>
+      <div className="emap-grab so-cel" />
+      <div style={{ textAlign: "center" }}>
         <div className="radar-wrap">
           <div className="radar">
             <div className="rc">
@@ -447,21 +561,11 @@ function MatchingScreen() {
             </div>
           </div>
         </div>
-        <div style={{ fontSize: 16, fontWeight: 800, marginTop: 14, letterSpacing: "-.3px" }}>
-          Procurando entregador
-        </div>
-        <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4 }}>
-          Buscando o verificado mais próximo da coleta…
-        </div>
-        <div className="vbadge" style={{ margin: "14px auto 0", width: "max-content" }}>
-          <Icon name="shield" /> só entregadores com antecedentes OK
-        </div>
+        <h2 style={{ marginTop: 14 }}>Procurando entregador</h2>
+        <p className="sub">Buscando o verificado mais próximo da coleta…</p>
+        <span className="e99-chip go"><Icon name="shield" /> só entregadores com antecedentes OK</span>
       </div>
-      <p className="hint">
-        Matching por proximidade (PostGIS): o sistema acha quem
-        <br />
-        está mais perto e online, e oferta a corrida.
-      </p>
+      <p className="c99-dica">O sistema acha quem está mais perto e online e oferta a corrida.</p>
     </>
   );
 }
@@ -547,139 +651,156 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
     setView("form");
   };
 
+  const chatRef = useRef<HTMLDivElement | null>(null);
+  const [agora, setAgora] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setAgora(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+  const [copiado, setCopiado] = useState(false);
+  const linkCliente = pedido ? `/rastreio/${pedido.token}` : "";
+  const copiarLink = async () => {
+    if (!pedido) return;
+    const url = `${window.location.origin}${linkCliente}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiado(true);
+      setTimeout(() => setCopiado(false), 2500);
+    } catch {
+      window.open(linkCliente, "_blank", "noopener");
+    }
+  };
+  const minEta = usarReal ? (doneEff ? 0 : etaVivo ? etaVivo.min : null) : done ? 0 : eta.min;
+  const kmEta = usarReal ? (doneEff ? "0,0" : etaVivo ? etaVivo.km : null) : done ? "0,0" : eta.km.replace(".", ",");
+  const chegaAs = minEta != null && minEta > 0 ? new Date(agora + minEta * 60000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
+
   return (
     <>
-      <div className="card">
-        <div className="card-h">
-          <Icon name="moto" />
-          <h3>{real ? STATUS_TXT[real.status] ?? "Em andamento" : done ? "Entrega concluída" : "Entrega em andamento"}</h3>
-          <span className="right">#{pedido ? pedido.id.slice(0, 8) : "4821"}</span>
-        </div>
-        {ent ? (
-          // entregador REAL designado
-          <>
-            <div className="driver">
-              <div className="avatar">{inic(ent.nome)}</div>
-              <div className="driver-info">
-                <div className="name">{ent.nome}</div>
-                <div className="meta">
-                  {VEH_TXT[ent.vehicle_type] ?? ent.vehicle_type}{ent.placa ? ` · ${ent.placa}` : ""}{" "}
-                  <span className="rating"><Icon name="star" /> {ent.rating ?? "—"}</span>
-                </div>
+      <div className="emap-grab so-cel" />
+      {ent ? (
+        // entregador REAL designado
+        <>
+          <div className="c99-quem lj99-quem">
+            <span className="c99-av lj99-av">{inic(ent.nome)}<i /></span>
+            <div className="who">
+              <div className="n">{ent.nome}</div>
+              <div className="r">
+                {VEH_TXT[ent.vehicle_type] ?? ent.vehicle_type}{ent.placa ? ` · ${ent.placa}` : ""} · <Icon name="star" /> {ent.rating ?? "—"}
               </div>
             </div>
-            <div className="verified-badges">
-              <span className="vbadge"><Icon name="shield" /> Antecedentes OK</span>
-              <span className="vbadge"><Icon name="checkThin" /> CNH válida</span>
-              <span className="vbadge"><Icon name="checkThin" /> Identidade</span>
-            </div>
-          </>
-        ) : (
-          // ainda sem entregador designado → procurando (com feedback real)
-          <>
-            <div className="driver" style={{ alignItems: "center" }}>
-              <div className="avatar girando" style={{ background: "var(--bg)", color: "var(--brand)" }}><Icon name="spinner" /></div>
-              <div className="driver-info">
-                <div className="name">Procurando entregador{segsBusca >= 10 ? ` · ${tempoBusca}` : ""}</div>
-                <div className="meta">
-                  {qtdPraca === 0
-                    ? "Nenhum entregador disponível na praça agora."
-                    : qtdPraca != null
-                      ? `${qtdPraca} entregador${qtdPraca > 1 ? "es" : ""} online — ofertando ao mais próximo…`
-                      : "Ofertando pro entregador verificado mais próximo…"}
-                </div>
-              </div>
-            </div>
-            {qtdPraca === 0 && (
-              <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)", marginTop: 10 }}>
-                <Icon name="alert" />
-                <div>Nenhum entregador online agora. Você pode <b>aguardar</b> (avisamos quando aparecer) ou <b>cancelar</b> abaixo.</div>
-              </div>
-            )}
-            {qtdPraca !== 0 && segsBusca >= 60 && (
-              <div className="trust-banner" style={{ marginTop: 10 }}>
-                <Icon name="clock" />
-                <div>A busca está demorando um pouco. Assim que um entregador aceitar, você é avisado.</div>
-              </div>
-            )}
-          </>
-        )}
-        <div className="trust-banner">
-          <Icon name="shield" />
-          <div>
-            Entregador <b>verificado pela APPDELYVERY</b> — antecedentes criminais e habilitação checados.
           </div>
-        </div>
+          <div className="e99-chips">
+            <span className="e99-chip go"><Icon name="shield" /> Antecedentes OK</span>
+            <span className="e99-chip go"><Icon name="checkThin" /> CNH válida</span>
+            <span className="e99-chip go"><Icon name="user" /> Identidade</span>
+          </div>
+        </>
+      ) : usarReal || running || !done ? (
+        // ainda sem entregador designado → procurando (com feedback real)
+        <>
+          <div className="c99-quem lj99-quem">
+            <span className="c99-av girando"><Icon name="spinner" /></span>
+            <div className="who">
+              <div className="n">{real ? STATUS_TXT[real.status] ?? "Em andamento" : "Procurando entregador"}{procurando && segsBusca >= 10 ? ` · ${tempoBusca}` : ""}</div>
+              <div className="r">
+                {qtdPraca === 0
+                  ? "Nenhum entregador disponível na praça agora."
+                  : qtdPraca != null
+                    ? `${qtdPraca} entregador${qtdPraca > 1 ? "es" : ""} online · ofertando ao mais próximo`
+                    : "Ofertando pro entregador verificado mais próximo"}
+              </div>
+            </div>
+          </div>
+          {qtdPraca === 0 && (
+            <div className="trust-banner lj99-alerta" style={{ marginTop: 10 }}>
+              <Icon name="alert" />
+              <div>Nenhum entregador online agora. Você pode <b>aguardar</b> (avisamos quando aparecer) ou <b>cancelar</b> abaixo.</div>
+            </div>
+          )}
+          {qtdPraca !== 0 && segsBusca >= 60 && (
+            <div className="trust-banner" style={{ marginTop: 10 }}>
+              <Icon name="clock" />
+              <div>A busca está demorando um pouco. Assim que um entregador aceitar, você é avisado.</div>
+            </div>
+          )}
+        </>
+      ) : null}
+
+      <div className="c99-etas">
+        <div><b>{minEta ?? "—"}</b><span>{chegaAs ? `min · chega ${chegaAs}` : "minutos"}</span></div>
+        <div><b>{kmEta ?? "—"}</b><span>km restantes</span></div>
+      </div>
+
+      <div className="lj99-timeline">
+        {STEPS.map((st, i) => {
+          const cls = i < stepEff ? "done" : i === stepEff ? (doneEff ? "done" : "active") : "pending";
+          return (
+            <div className={`st ${cls}`} key={st.t}>
+              <span className="dot"><Icon name="checkThin" /></span>
+              <div className="tx">
+                <div className="t">{st.t}</div>
+                <div className="s">{st.s}</div>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {pedido && (
-        <div className="card">
-          <div className="card-h">
-            <Icon name="pin" />
-            <h3>Link de rastreio do cliente</h3>
-          </div>
-          <a
-            href={`/rastreio/${pedido.token}`}
-            target="_blank"
-            rel="noreferrer"
-            style={{ fontSize: 12.5, fontWeight: 600, color: "var(--brand)", wordBreak: "break-all" }}
-          >
-            /rastreio/{pedido.token}
-          </a>
-          <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-            Enviado ao cliente final por SMS/WhatsApp — ele acompanha sem instalar app.
-          </div>
+        <div className="btn-row lj99-btns">
+          <button type="button" className="btn btn-ghost" onClick={copiarLink}>
+            <Icon name="send" /> {copiado ? "Link copiado" : "Link do cliente"}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+            <Icon name="list" /> Conversa
+          </button>
+        </div>
+      )}
+      {pedido && (
+        <div className="lj99-link">
+          O cliente acompanha sem instalar app e recebe o código de entrega por esse link:{" "}
+          <a href={linkCliente} target="_blank" rel="noreferrer">{linkCliente}</a>
         </div>
       )}
 
-      <div className="card">
-        <div className="card-h">
-          <Icon name="clock" />
-          <h3>Tempo estimado</h3>
-        </div>
-        <div className="eta-row">
-          <div className="eta-box">
-            <div className="big">{usarReal ? (doneEff ? 0 : etaVivo ? etaVivo.min : "—") : done ? 0 : eta.min}</div>
-            <div className="lbl">minutos</div>
-          </div>
-          <div className="eta-box">
-            <div className="big">{usarReal ? (doneEff ? "0,0" : etaVivo ? etaVivo.km : "—") : done ? "0,0" : eta.km.replace(".", ",")}</div>
-            <div className="lbl">km restantes</div>
-          </div>
-        </div>
+      <div ref={chatRef}>
+        {pedido && <ChatBox msgs={chat.msgs} enviar={chat.enviar} meuPapel="estabelecimento" />}
       </div>
-
-      <div className="card">
-        <div className="card-h">
-          <Icon name="list" />
-          <h3>Status da entrega</h3>
-        </div>
-        <div className="timeline">
-          {STEPS.map((st, i) => {
-            const cls = i < stepEff ? "done" : i === stepEff ? (doneEff ? "done" : "active") : "pending";
-            return (
-              <div className={`step ${cls}`} key={st.t}>
-                <div className="dot">
-                  <Icon name="checkThin" />
-                </div>
-                <div className="step-txt">
-                  <div className="t">{st.t}</div>
-                  <div className="s">{st.s}</div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {pedido && <ChatBox msgs={chat.msgs} enviar={chat.enviar} meuPapel="estabelecimento" />}
       {pedido && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedido.id, "estabelecimento", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
 
-      {pedido && !finalizado && (
-        <button className="btn btn-ghost" style={{ marginTop: 10 }} onClick={() => setCancelar(true)}>
-          <Icon name="stop" /> Cancelar pedido
-        </button>
-      )}
+      <div className="c99-pe">
+        {usarReal ? (
+          doneEff && (
+            <button className="btn btn-go" onClick={() => setView("done")}>
+              <Icon name="arrow" /> Ver comprovante
+            </button>
+          )
+        ) : running ? (
+          <button
+            className="btn btn-ghost"
+            onClick={() => {
+              reset();
+              setPedido(null);
+              setView("form");
+            }}
+          >
+            <Icon name="stop" /> Encerrar simulação
+          </button>
+        ) : done ? (
+          <button className="btn btn-go" onClick={() => setView("done")}>
+            <Icon name="arrow" /> Ver comprovante
+          </button>
+        ) : (
+          <button className="btn btn-primary" onClick={() => start()}>
+            <Icon name="play" /> Simular entrega ao vivo
+          </button>
+        )}
+        {pedido && !finalizado && (
+          <button className="btn btn-ghost lj99-cancel" onClick={() => setCancelar(true)}>
+            <Icon name="stop" /> Cancelar pedido
+          </button>
+        )}
+      </div>
       {cancelar && (
         <CancelarCorrida
           titulo="Cancelar pedido"
@@ -688,95 +809,59 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
           onFechar={() => setCancelar(false)}
         />
       )}
-
-      {usarReal ? (
-        doneEff && (
-          <button className="btn btn-go" onClick={() => setView("done")}>
-            <Icon name="arrow" /> Ver comprovante
-          </button>
-        )
-      ) : running ? (
-        <button
-          className="btn btn-ghost"
-          onClick={() => {
-            reset();
-            setPedido(null);
-            setView("form");
-          }}
-        >
-          <Icon name="stop" /> Encerrar simulação
-        </button>
-      ) : done ? (
-        <button className="btn btn-go" onClick={() => setView("done")}>
-          <Icon name="arrow" /> Ver comprovante
-        </button>
-      ) : (
-        <button className="btn btn-primary" onClick={() => start()}>
-          <Icon name="play" /> Simular entrega ao vivo
-        </button>
-      )}
+      <p className="c99-dica">Entregador verificado pela APPDELYVERY: antecedentes criminais e habilitação checados.</p>
     </>
   );
 }
 
 function DoneScreen() {
   const { veh, distKm, reset, setView, setPedido, pedido } = useEntrega();
-  const pc = priceCalc(veh, distKm);
+  // valor REAL cobrado (preco_total do pedido, coluna já liberada pro negócio); sem pedido = demo.
+  const [totalReal, setTotalReal] = useState<number | null>(null);
+  useEffect(() => {
+    if (!pedido?.id) return;
+    let vivo = true;
+    (async () => {
+      const sb = getBrowserSupabase();
+      if (!sb) return;
+      const { data } = await sb.from("pedidos").select("preco_total").eq("id", pedido.id).maybeSingle();
+      const v = (data as { preco_total?: number | null } | null)?.preco_total;
+      if (vivo && v != null) setTotalReal(Number(v));
+    })();
+    return () => { vivo = false; };
+  }, [pedido?.id]);
+  const total = pedido?.id ? totalReal : priceCalc(veh, distKm).total;
   return (
     <>
-      <div className="card">
-        <div className="done-hero">
-          <div className="circle">
-            <Icon name="check" />
-          </div>
-          <div className="t">Entrega concluída</div>
-          <div className="s">Comprovante registrado e enviado</div>
+      <div className="emap-grab so-cel" />
+      <div className="done-hero lj99-done">
+        <div className="circle">
+          <Icon name="check" />
         </div>
+        <div className="t">Entrega concluída</div>
+        <div className="s">Comprovante registrado e enviado</div>
       </div>
 
-      <div className="card">
-        <div className="card-h">
-          <Icon name="camera" />
-          <h3>Comprovante de entrega</h3>
-        </div>
-        <div className="photo">
-          <Icon name="pkg" className="pkg" />
-          <div className="geo">
-            <Icon name="pin" /> Entrega registrada com GPS e horário
-          </div>
-        </div>
-        <div style={{ marginTop: 12, fontSize: 11.5, fontWeight: 700, color: "var(--ink-2)" }}>
-          Assinatura do destinatário
-        </div>
-        <div style={{ border: "1px solid var(--line)", borderRadius: 10, marginTop: 6, background: "#fbfcfe", padding: 6 }}>
-          <div style={{ height: 70, display: "grid", placeItems: "center", color: "var(--faint)", fontSize: 12 }}>
-            assinado na entrega
-          </div>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="price-line total" style={{ border: "none", margin: 0, padding: 0 }}>
-          <span>Total pago</span>
-          <span>{money(pc.total)}</span>
-        </div>
+      <div className="lj99-resumo">
+        <div className="ln"><span><Icon name="camera" /> Foto da entrega</span><b>com GPS e horário</b></div>
+        <div className="ln"><span><Icon name="pen" /> Assinatura</span><b>do destinatário</b></div>
+        <div className="ln tot"><span>Total pago</span><b>{total != null ? money(total) : "—"}</b></div>
       </div>
 
       {pedido?.id && <AvaliarEntrega pedidoId={pedido.id} dePapel="estabelecimento" alvo="o entregador" />}
-      <button
-        className="btn btn-primary"
-        onClick={() => {
-          reset();
-          setPedido(null);
-          setView("form");
-        }}
-      >
-        <Icon name="refresh" /> Nova entrega
-      </button>
-      <p className="hint">
-        Foto geolocalizada + assinatura = trilha de auditoria.
-        <br />É a prova jurídica que protege a plataforma e o cliente.
-      </p>
+      <div className="c99-pe">
+        <button
+          className="btn btn-primary"
+          onClick={() => {
+            reset();
+            setPedido(null);
+            setView("form");
+          }}
+        >
+          <Icon name="refresh" /> Nova entrega
+        </button>
+      </div>
+      <p className="c99-dica">Foto geolocalizada + assinatura = trilha de auditoria que protege você e o cliente.</p>
     </>
   );
 }
