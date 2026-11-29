@@ -1,5 +1,6 @@
 // Cria contas DEMO pra testar o loop: 1 lojista (com 1 pedido) + 1 entregador.
 // Uso: K=<publishable> U=<url> node scripts/seed-demo.mjs   (rodar 1x)
+import { cpfFalso } from "./doc-falso.mjs";
 const U = process.env.U;
 const K = process.env.K;
 const SENHA = "Demo1234";
@@ -24,7 +25,7 @@ const main = async () => {
   const E = await signup("demo.entregador@gmail.com", "entregador", "Carlos Demo");
   if (E.tok) {
     await fetch(`${U}/rest/v1/profiles`, { method: "POST", headers: h(E.tok), body: JSON.stringify({ id: E.uid, role: "entregador", nome: "Carlos Demo" }) });
-    await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Carlos Demo", cpf: "000.000.000-00", vehicle_type: "moto", placa: "ABC1D23" }) });
+    await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Carlos Demo", cpf: cpfFalso(), vehicle_type: "moto", placa: "ABC1D23" }) });
   }
 
   console.log("=== CONTAS DEMO CRIADAS ===");

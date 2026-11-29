@@ -1,6 +1,7 @@
 // Prova da atribuição de corrida (prova-na-fonte). Requer 0007 aplicada.
 // Forja admin via o furo self-promote (aberto até 0004) p/ aprovar entregadores no teste.
 // Uso: K=<publishable> U=<url> node scripts/verify-corrida.mjs
+import { cpfFalso } from "./doc-falso.mjs";
 const U = process.env.U;
 const K = process.env.K;
 const h = (tok) => ({ apikey: K, Authorization: `Bearer ${tok || K}`, "Content-Type": "application/json" });
@@ -14,7 +15,7 @@ const aprovarEntregador = async (admTok, entId) => fetch(`${U}/rest/v1/entregado
 const criarEntregadorAprovado = async (adm, suf) => {
   const E = await novo("entregador", "Entregador " + suf, suf);
   await fetch(`${U}/rest/v1/profiles`, { method: "POST", headers: h(E.tok), body: JSON.stringify({ id: E.uid, role: "entregador", nome: "Entregador " + suf }) });
-  const ent = (await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Entregador " + suf, cpf: "1", vehicle_type: "moto" }) }).then(j))[0];
+  const ent = (await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Entregador " + suf, cpf: cpfFalso(), vehicle_type: "moto" }) }).then(j))[0];
   await aprovarEntregador(adm.tok, ent.id);
   return E;
 };

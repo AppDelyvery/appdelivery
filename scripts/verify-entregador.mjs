@@ -1,5 +1,6 @@
 // Prova do cadastro de entregador (prova-na-fonte).
 // Uso: K=<publishable> U=<url> node scripts/verify-entregador.mjs
+import { cpfFalso } from "./doc-falso.mjs";
 const U = process.env.U;
 const K = process.env.K;
 const email = `entregador.${Date.now()}@gmail.com`;
@@ -22,7 +23,7 @@ const main = async () => {
   const ent = await fetch(`${U}/rest/v1/entregadores`, {
     method: "POST",
     headers: rep(tok),
-    body: JSON.stringify({ profile_id: uid, nome: "Diego Teste", cpf: "047.000.000-12", vehicle_type: "moto" }),
+    body: JSON.stringify({ profile_id: uid, nome: "Diego Teste", cpf: cpfFalso(), vehicle_type: "moto" }),
   }).then(j);
   console.log("2) entregador gravado ->", JSON.stringify(ent).slice(0, 180));
 

@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import crypto from "node:crypto";
 import pg from "pg";
+import { cpfFalso, cnpjFalso } from "./doc-falso.mjs";
 
 const env = Object.fromEntries(
   readFileSync(new URL("../.env.local", import.meta.url), "utf8")
@@ -32,8 +33,8 @@ const SOBRENOMES = ["Silva", "Souza", "Oliveira", "Santos", "Pereira", "Lima", "
 const DESC = ["Documentos", "Peças automotivas", "Medicamentos", "Encomenda", "Material de escritório", "Óculos de grau", "Roupas", "Eletrônicos", "Amostras", "Presente", "Material de construção", "Peças"];
 
 const digits = (n) => Array.from({ length: n }, () => ri(0, 9)).join("");
-const cpf = () => `${digits(3)}.${digits(3)}.${digits(3)}-${digits(2)}`;
-const cnpj = () => `${digits(2)}.${digits(3)}.${digits(3)}/0001-${digits(2)}`;
+const cpf = cpfFalso; // dígito verificador certo (0081)
+const cnpj = cnpjFalso;
 const phone = () => `(63) 9${digits(4)}-${digits(4)}`;
 const placa = () => `${pick("ABCDEFGHIJ").repeat(1)}${pick("ABCDEFG")}${pick("HIJKLM")}${ri(0, 9)}${pick("ABCDEFGHIJ")}${ri(0, 9)}${ri(0, 9)}`;
 const enderecoPalmas = () => `Quadra ${ri(102, 1212)} ${pick(["Sul", "Norte"])}, Alameda ${ri(1, 40)}, Palmas - TO`;

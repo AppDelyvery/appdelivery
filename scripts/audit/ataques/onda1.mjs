@@ -6,6 +6,7 @@
 // Para provar que um campo NÃO mudou, o SQL devolve linha só se o ataque deu certo → espera "vazio"/"nada".
 import { readFileSync } from "node:fs";
 import pg from "pg";
+import { cpfFalso } from "../../doc-falso.mjs";
 
 const comMigration = process.argv.includes("--com-migration");
 const env = readFileSync(new URL("../../../.env.local", import.meta.url), "utf8");
@@ -179,7 +180,7 @@ try {
      select 1 from u where status <> 'aprovado'`, "vazio");
   await caso("usuário se cadastra entregador já 'aprovado' com saldo", "lojista",
     `with i as (insert into entregadores (profile_id, nome, cpf, vehicle_type, status, saldo, rating)
-      values (auth.uid(), 'X', '00000000191', 'moto', 'aprovado', 5000, 5) returning status, saldo)
+      values (auth.uid(), 'X', '${cpfFalso()}', 'moto', 'aprovado', 5000, 5) returning status, saldo)
      select 1 from i where status <> 'cadastro' or saldo <> 0`, "vazio");
   await caso("lojista forja saldo da carteira", "lojista",
     `with u as (update estabelecimentos set saldo_carteira = 99999 where id = '${est.id}' returning saldo_carteira)
@@ -252,7 +253,7 @@ try {
   await caso("entregador grava a própria subconta (RPC)", "entregador",
     `select definir_subconta_entregador('${ent.id}', 'wallet-teste') r`, "ok");
   await caso("cadastro de entregador + pedir verificação (iniciarVerificacao)", "lojista",
-    `insert into entregadores (profile_id, nome, cpf, vehicle_type) values (auth.uid(), 'X', '00000000191', 'moto');
+    `insert into entregadores (profile_id, nome, cpf, vehicle_type) values (auth.uid(), 'X', '${cpfFalso()}', 'moto');
      update entregadores set status = 'em_verificacao' where profile_id = auth.uid() returning status`, "ok");
   await caso("cadastro de loja (CadastroNegocio) e leitura de volta", "entregador",
     `insert into estabelecimentos (profile_id, razao_social) values (auth.uid(), 'Loja X');

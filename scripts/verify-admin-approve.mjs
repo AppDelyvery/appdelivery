@@ -1,6 +1,7 @@
 // Prova do caminho de aprovação (admin aprova entregador). Prova-na-fonte.
 // NOTA: forja um admin via o furo self-promote (aberto até a 0004). Pós-0004, admin é seed por SQL.
 // Uso: K=<publishable> U=<url> node scripts/verify-admin-approve.mjs
+import { cpfFalso } from "./doc-falso.mjs";
 const U = process.env.U;
 const K = process.env.K;
 const h = (tok) => ({ apikey: K, Authorization: `Bearer ${tok || K}`, "Content-Type": "application/json" });
@@ -15,7 +16,7 @@ const main = async () => {
   // 1) entregador em verificação
   const E = await novo("entregador", "Diego Pendente", "ent");
   await fetch(`${U}/rest/v1/profiles`, { method: "POST", headers: h(E.tok), body: JSON.stringify({ id: E.uid, role: "entregador", nome: "Diego Pendente" }) });
-  const ent = (await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Diego Pendente", cpf: "111", vehicle_type: "moto" }) }).then(j))[0];
+  const ent = (await fetch(`${U}/rest/v1/entregadores`, { method: "POST", headers: rep(E.tok), body: JSON.stringify({ profile_id: E.uid, nome: "Diego Pendente", cpf: cpfFalso(), vehicle_type: "moto" }) }).then(j))[0];
   await fetch(`${U}/rest/v1/entregadores?id=eq.${ent.id}`, { method: "PATCH", headers: h(E.tok), body: JSON.stringify({ status: "em_verificacao" }) });
   const st1 = (await fetch(`${U}/rest/v1/entregadores?id=eq.${ent.id}&select=status`, { headers: h(E.tok) }).then(j))[0]?.status;
   console.log("1) entregador pediu verificacao -> status:", st1, st1 === "em_verificacao" ? "✅" : "❌ (esperava em_verificacao)");

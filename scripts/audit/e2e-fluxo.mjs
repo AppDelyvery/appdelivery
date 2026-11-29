@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { createClient } from "@supabase/supabase-js";
+import { cpfFalso } from "../doc-falso.mjs";
 
 const env = Object.fromEntries(readFileSync(new URL("../../.env.local", import.meta.url), "utf8")
   .split(/\r?\n/).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()]));
@@ -43,7 +44,7 @@ try {
     criados.push(su.user.id);
     const e2 = await sb.from("profiles").insert({ id: su.user.id, role: papel, nome: "E2E " + papel });
     const e3 = papel === "entregador"
-      ? await sb.from("entregadores").insert({ profile_id: su.user.id, nome: "E2E entregador", cpf: "00000000191", vehicle_type: "moto" })
+      ? await sb.from("entregadores").insert({ profile_id: su.user.id, nome: "E2E entregador", cpf: cpfFalso(), vehicle_type: "moto" })
       : await sb.from("estabelecimentos").insert({ profile_id: su.user.id, razao_social: "E2E Loja Teste", lat: -10.184, lng: -48.3336 });
     ok(`cadastro ${papel} grava perfil`, !e2.error && !e3.error, e2.error?.message ?? e3.error?.message);
   }

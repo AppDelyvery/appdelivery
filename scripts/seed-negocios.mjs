@@ -1,4 +1,5 @@
 // Cria vários NEGÓCIOS demo pra ver a lista no admin. Uso: K=.. U=.. node scripts/seed-negocios.mjs
+import { cnpjDe } from "./doc-falso.mjs";
 const U = process.env.U;
 const K = process.env.K;
 const SENHA = "Demo1234";
@@ -6,11 +7,11 @@ const h = (tok) => ({ apikey: K, Authorization: `Bearer ${tok || K}`, "Content-T
 const j = (r) => r.json();
 
 const NEGOCIOS = [
-  { email: "negocio.demo1@gmail.com", nome: "Ótica Visão Center", cnpj: "12.345.678/0001-90", end: "Q. 104 Norte, Av. JK" },
-  { email: "negocio.demo2@gmail.com", nome: "Farmácia Saúde Total", cnpj: "23.456.789/0001-01", end: "Q. 204 Sul, Av. LO-5" },
-  { email: "negocio.demo3@gmail.com", nome: "Contabilidade Andrade", cnpj: "34.567.890/0001-12", end: "Q. 304 Sul, Av. NS-2" },
-  { email: "negocio.demo4@gmail.com", nome: "Distribuidora Tocantins", cnpj: "45.678.901/0001-23", end: "Q. 1004 Sul, Av. Teotônio" },
-  { email: "negocio.demo5@gmail.com", nome: "Boutique Bella", cnpj: "56.789.012/0001-34", end: "Q. 108 Norte, Av. JK" },
+  { email: "negocio.demo1@gmail.com", nome: "Ótica Visão Center", cnpj: cnpjDe(1), end: "Q. 104 Norte, Av. JK" },
+  { email: "negocio.demo2@gmail.com", nome: "Farmácia Saúde Total", cnpj: cnpjDe(2), end: "Q. 204 Sul, Av. LO-5" },
+  { email: "negocio.demo3@gmail.com", nome: "Contabilidade Andrade", cnpj: cnpjDe(3), end: "Q. 304 Sul, Av. NS-2" },
+  { email: "negocio.demo4@gmail.com", nome: "Distribuidora Tocantins", cnpj: cnpjDe(4), end: "Q. 1004 Sul, Av. Teotônio" },
+  { email: "negocio.demo5@gmail.com", nome: "Boutique Bella", cnpj: cnpjDe(5), end: "Q. 108 Norte, Av. JK" },
 ];
 
 const main = async () => {

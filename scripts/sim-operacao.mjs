@@ -10,6 +10,7 @@
 //
 // Idempotente: signup que já existe cai pra login. Indexado por sim.est.<i> / sim.ent.<i>.
 import { readFileSync } from "node:fs";
+import { cpfDe, cnpjDe } from "./doc-falso.mjs";
 
 // ---------- env (.env.local) ----------
 const env = Object.fromEntries(
@@ -98,7 +99,7 @@ const VEICULOS = ["moto", "moto", "moto", "moto", "moto", "moto", "carro", "carr
 const jitter = () => (Math.random() - 0.5) * 0.008;
 function endereco(i) { const q = QUADRAS[i % QUADRAS.length]; return { end: q[0], lat: q[1] + jitter(), lng: q[2] + jitter() }; }
 function nomeEstab(i) { const [tipo, sufs] = TIPOS[i % TIPOS.length]; return `${tipo} ${sufs[(Math.floor(i / TIPOS.length)) % sufs.length]} ${i + 1}`; }
-function cnpj(i) { const n = String(10000000 + i * 137).padStart(8, "0"); return `${n.slice(0, 2)}.${n.slice(2, 5)}.${n.slice(5, 8)}/0001-${String((i * 7) % 90 + 10)}`; }
+function cnpj(i) { return cnpjDe(i * 137); } // dígito verificador certo (0081)
 const fone = (i) => `63 9${String(8000 + i).padStart(4, "0")}-${String(1000 + (i * 3) % 9000)}`;
 const haversine = (a, b, c, d) => { const R = 6371, t = (x) => x * Math.PI / 180; const dLat = t(c - a), dLng = t(d - b); const h = Math.sin(dLat / 2) ** 2 + Math.cos(t(a)) * Math.cos(t(c)) * Math.sin(dLng / 2) ** 2; return R * 2 * Math.asin(Math.sqrt(h)); };
 const PRECO = { moto: [6.5, 1.7], bike: [5, 1.3], carro: [9, 2.4], van: [16, 3.4] };
@@ -124,7 +125,7 @@ async function criarEnt(i, admTok) {
   if (a.novo) {
     await post("profiles", a.tok, { id: a.uid, role: "entregador", nome });
     const e = endereco(i + 3);
-    const r = await post("entregadores", a.tok, { profile_id: a.uid, nome, cpf: String(10000000000 + i), vehicle_type: veh, telefone: fone(i + 500), chave_pix: email });
+    const r = await post("entregadores", a.tok, { profile_id: a.uid, nome, cpf: cpfDe(i), vehicle_type: veh, telefone: fone(i + 500), chave_pix: email });
     entId = r[0]?.id;
     if (entId) await patch(`entregadores?id=eq.${entId}`, admTok, { status: "aprovado" }); // admin aprova (fluxo real)
   } else {

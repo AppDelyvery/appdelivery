@@ -3,6 +3,7 @@
 // Idempotente: pula email já existente. Uso: EST_N=200 ENT_N=30 node scripts/seed-massa.mjs
 import { readFileSync } from "node:fs";
 import pg from "pg";
+import { cpfDe, cnpjDe } from "./doc-falso.mjs";
 
 const env = Object.fromEntries(readFileSync(new URL("../.env.local", import.meta.url), "utf8").split(/\r?\n/).filter((l) => l.includes("=") && !l.startsWith("#")).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; }));
 const m = env.DATABASE_URL.match(/^postgres(?:ql)?:\/\/([^:]+):(.*)@([^:\/]+):(\d+)\/(.+)$/);
@@ -17,7 +18,7 @@ const NOMES = ["João Silva", "Maria Souza", "Pedro Lima", "Ana Costa", "Carlos 
 const VEICULOS = ["moto", "moto", "moto", "moto", "moto", "moto", "carro", "carro", "van", "bike"];
 const jit = () => (Math.random() - 0.5) * 0.008;
 const nomeEstab = (i) => { const [t, s] = TIPOS[i % TIPOS.length]; return `${t} ${s[Math.floor(i / TIPOS.length) % s.length]} ${i + 1}`; };
-const cnpj = (i) => { const n = String(10000000 + i * 137).padStart(8, "0"); return `${n.slice(0, 2)}.${n.slice(2, 5)}.${n.slice(5, 8)}/0001-${String((i * 7) % 90 + 10)}`; };
+const cnpj = (i) => cnpjDe(i * 137); // dígito verificador certo (0081)
 const fone = (i) => `63 9${String(8000 + i).padStart(4, "0")}-${String(1000 + (i * 3) % 9000)}`;
 
 const META = (role, nome) => JSON.stringify({ role, nome });
@@ -64,7 +65,7 @@ async function main() {
     await client.query(
       `insert into entregadores (profile_id,nome,cpf,vehicle_type,telefone,chave_pix,status,is_online,posicao,ultima_posicao_at)
        values ($1,$2,$3,$4::vehicle_type,$5,$6,'aprovado',true,ST_SetSRID(ST_MakePoint($7,$8),4326)::geography,now())`,
-      [id, nome, String(10000000000 + i), veh, fone(i + 500), email, q[2] + jit(), q[1] + jit()]
+      [id, nome, cpfDe(i), veh, fone(i + 500), email, q[2] + jit(), q[1] + jit()]
     );
     nD++;
   }
