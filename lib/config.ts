@@ -61,6 +61,9 @@ export async function getConfig(sb: SupabaseClient | null): Promise<Config> {
 export async function conferirPin(sb: SupabaseClient, pin: string): Promise<boolean> {
   const { data, error } = await sb.rpc("pin_confere", { p_pin: pin });
   if (!error) return data === true;
+  // fallback SÓ quando a função não existe (banco sem a 0084); qualquer outro erro nega (fail-closed)
+  const semFuncao = error.code === "42883" || error.code === "PGRST202";
+  if (!semFuncao) return false;
   const { data: priv } = await sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle();
   const atual = (priv as { pin_supervisor?: string | null } | null)?.pin_supervisor ?? null;
   return !atual || atual === pin;
