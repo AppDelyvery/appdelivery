@@ -59,7 +59,7 @@ export async function getConfig(sb: SupabaseClient | null): Promise<Config> {
 // 0085: RPC pin_conferir → 'ok' | 'errado' | 'bloqueado' (5 erros em 15 min travam o usuário por 15 min).
 // Sem PIN cadastrado → 'ok', como antes. Fail-closed: qualquer erro que não seja "função não existe"
 // vira 'errado'. Fallback em cascata SÓ para banco atrasado: sem a 0085 → pin_confere (0084, boolean);
-// sem a 0084 → lê o PIN de config_privada (que, nesse banco, o admin/operador ainda lê).
+// sem nenhuma → nega.
 export type PinResultado = "ok" | "errado" | "bloqueado";
 const semFuncao = (code?: string) => code === "42883" || code === "PGRST202";
 
@@ -70,11 +70,8 @@ export async function conferirPin(sb: SupabaseClient, pin: string): Promise<PinR
 
   const old = await sb.rpc("pin_confere", { p_pin: pin });
   if (!old.error) return old.data === true ? "ok" : "errado";
-  if (!semFuncao(old.error.code)) return "errado";
-
-  const { data: priv } = await sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle();
-  const atual = (priv as { pin_supervisor?: string | null } | null)?.pin_supervisor ?? null;
-  return !atual || atual === pin ? "ok" : "errado";
+  // sem nenhuma das RPCs: nega (fail-closed). Produção já tem 0084/0085.
+  return "errado";
 }
 
 // motivo de recusa do PIN que as server actions devolvem (a UI traduz com msgPin)

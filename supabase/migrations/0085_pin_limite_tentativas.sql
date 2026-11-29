@@ -73,3 +73,5 @@ begin
 end; $function$;
 revoke all on function public.pin_confere(text) from public, anon;
 grant execute on function public.pin_confere(text) to authenticated;
+
+notify pgrst, 'reload schema';
