@@ -154,7 +154,7 @@ try {
   ok("dono de uma loja e membro de outra opera na própria", eu.v === est.id, `${eu.v === est.id ? "própria" : eu.v === est2.id ? "a outra!" : eu.erro ?? eu.v}`);
 
   console.log("\n## Jobs");
-  const velho = (await q1("select count(*) n from cron.job_run_details where end_time < now() - interval '3 days'")).n;
+  const velho = (await q1("select count(*) n from cron.job_run_details where end_time < now() - interval '4 days'")).n; // job diário: até 4 dias é normal
   const job = (await q1("select count(*) n from cron.job where jobname = 'limpar-log-cron'")).n;
   ok("log do cron limpo e com faxina diária agendada", velho === "0" && job === "1", `velhos=${velho} · job=${job}`);
 } catch (e) { falhas++; console.log("FALHA · " + e.message); }
