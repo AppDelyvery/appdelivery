@@ -18,7 +18,7 @@ async function como(uid, sql, p = []) {
   await c.query("savepoint u");
   let v, erro;
   try {
-    const claims = uid ? { sub: uid, role: "authenticated" } : { role: "anon" };
+    const claims = uid ? { sub: uid, role: "authenticated", aal: "aal2" } : { role: "anon" };
     await c.query("select set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true)", [JSON.stringify(claims), uid ?? ""]);
     await c.query(`set local role ${uid ? "authenticated" : "anon"}`);
     const r = await c.query(sql, p);
@@ -201,6 +201,125 @@ try {
   ok("coleta sem 'cheguei' marcado → sem espera cobrada", Number(r.v ?? 0) === 0, String(r.v));
   r = await como(ent.profile_id, "select chegou_coleta_at, espera_extra_valor from pedidos where id = $1", [pc]);
   ok("entregador lê as colunas novas (grant por coluna)", temEspera && !r.erro, curto(r.erro));
+  });
+
+  await secao(async () => {
+  let r;
+  // ───────────────────────── item 4 · DIN-14 operador sem dinheiro ─────────────────────────
+  console.log("\n## Item 4 · operador não mexe em dinheiro (DIN-14) + trilha de auditoria");
+  const temPleno = await temFn("is_admin_pleno");
+  const adm = (await q1("select id from profiles where role = 'admin' order by created_at limit 1")).id;
+  const op = (await q1(`select p.id from profiles p where p.role = 'estabelecimento' and p.id <> $1 order by p.created_at desc limit 1`, [est.profile_id])).id;
+  await c.query("update profiles set role = 'operador' where id = $1", [op]);
+  r = await como(op, "select is_admin() r");
+  ok("fixture: operador passa como is_admin() (despacho/suporte seguem com ele)", r.v === true, curto(r.erro));
+  const auditou = async (acao, alvo) => !!(await q1("select 1 x from audit_log where acao = $1 and ($2::text is null or alvo = $2)", [acao, alvo]).catch(() => ({}))).x;
+
+  // config
+  const tr0 = Number((await q1("select take_rate t from config where id = 1")).t);
+  await como(op, "update config set take_rate = 0.05, cobranca_ativa = false where id = 1 returning id");
+  const tr1 = Number((await q1("select take_rate t from config where id = 1")).t);
+  ok("ATAQUE: operador baixa a take_rate / desliga a cobrança na config", tr1 === tr0, `${tr0} → ${tr1}`);
+  await como(op, "update config_privada set pin_supervisor = 'x' where id = 1 returning id");
+  const pin = (await q1("select pin_supervisor = 'x' x from config_privada where id = 1")).x;
+  ok("ATAQUE: operador troca o PIN de supervisor (config_privada)", pin !== true, String(pin));
+  r = await como(adm, "update config set take_rate = 0.21 where id = 1 returning take_rate");
+  ok("admin pleno altera a config", Number(r.v) === 0.21, curto(r.erro));
+  ok("mudança de config fica no audit_log (antes/depois)", temPleno && await auditou("config_alterada", "config"));
+
+  // disputa com reembolso
+  const pdz = (await q1(`insert into pedidos (estabelecimento_id, entregador_id, status, aceito_at, entregue_at, coleta_endereco, coleta_lat, coleta_lng,
+      entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km) values ($1,$2,'entregue',now(),now(),'a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2) returning id`, [est.id, ent.id])).id;
+  await c.query("insert into carteira_transacoes (estabelecimento_id, tipo, valor, pedido_id) values ($1, 'debito', 10, $2)", [est.id, pdz]);
+  const dz = (await q1("insert into disputas (pedido_id, papel, tipo, descricao) values ($1, 'cliente_final', 'avaria', 'teste') returning id", [pdz])).id;
+  r = await como(op, "select resolver_disputa($1, 'x', 5) r", [dz]);
+  ok("ATAQUE: operador resolve disputa devolvendo R$5 à loja", r.v === "nao-autorizado", r.v ?? curto(r.erro));
+  r = await como(adm, "select resolver_disputa($1, 'x', 5) r", [dz]);
+  ok("admin pleno resolve com reembolso", r.v === "ok", r.v ?? curto(r.erro));
+  ok("reembolso fica no audit_log", temPleno && await auditou("disputa_resolvida", dz));
+
+  // forçar conclusão (paga o entregador)
+  await c.query(`update pedidos set status = 'entregue', entregue_at = now() where entregador_id = $1 and status in ('aceito','a_caminho_coleta','coletado','a_caminho_entrega')`, [ent.id]);
+  const pfc = (await q1(`insert into pedidos (estabelecimento_id, entregador_id, status, aceito_at, coleta_endereco, coleta_lat, coleta_lng,
+      entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km) values ($1,$2,'aceito',now(),'a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2) returning id`, [est.id, ent.id])).id;
+  r = await como(op, "select admin_forcar_conclusao($1) r", [pfc]);
+  ok("ATAQUE: operador força conclusão (dispara o pagamento ao entregador)", r.v === "nao-autorizado", r.v ?? curto(r.erro));
+  r = await como(adm, "select admin_forcar_conclusao($1) r", [pfc]);
+  ok("admin pleno força conclusão", r.v === "ok", r.v ?? curto(r.erro));
+  ok("conclusão forçada fica no audit_log", temPleno && await auditou("conclusao_forcada", pfc));
+
+  // escrita direta em dinheiro
+  const s0 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  await como(op, "update estabelecimentos set saldo_carteira = coalesce(saldo_carteira,0) + 1000 where id = $1 returning id", [est.id]);
+  const s1 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  ok("ATAQUE: operador credita R$1000 no saldo da loja com UPDATE", s1 === s0, `${s0} → ${s1}`);
+  const e0 = Number((await q1("select saldo s from entregadores where id = $1", [ent.id])).s ?? 0);
+  await como(op, "update entregadores set saldo = coalesce(saldo,0) + 1000 where id = $1 returning id", [ent.id]);
+  const e1 = Number((await q1("select saldo s from entregadores where id = $1", [ent.id])).s ?? 0);
+  ok("ATAQUE: operador credita R$1000 no saldo do entregador com UPDATE", e1 === e0, `${e0} → ${e1}`);
+  const pp0 = Number((await q1("select preco_entregador v from pedidos where id = $1", [pdz])).v);
+  await como(op, "update pedidos set preco_entregador = 999 where id = $1 returning id", [pdz]);
+  const pp1 = Number((await q1("select preco_entregador v from pedidos where id = $1", [pdz])).v);
+  ok("ATAQUE: operador reescreve o preço do entregador num pedido", pp1 === pp0, `${pp0} → ${pp1}`);
+  r = await como(op, "insert into carteira_transacoes (estabelecimento_id, tipo, valor) values ($1, 'credito', 500) returning id", [est.id]);
+  ok("ATAQUE: operador lança crédito de R$500 no razão da carteira", !!r.erro || !r.v, r.erro ? curto(r.erro) : "inseriu " + r.v);
+  r = await como(op, "insert into pagamentos (pedido_id, valor, metodo) values ($1, 500, 'carteira') returning id", [pdz]);
+  ok("ATAQUE: operador lança pagamento de R$500", !!r.erro || !r.v, r.erro ? curto(r.erro) : "inseriu " + r.v);
+  await c.query("update entregadores set asaas_subconta_id = null where id = $1", [ent.id]);
+  r = await como(op, "select definir_subconta_entregador($1, 'wallet-do-operador') r", [ent.id]);
+  ok("ATAQUE: operador aponta o saque do entregador para outra subconta Asaas", r.v === "nao-autorizado", r.v ?? curto(r.erro));
+  r = await como(op, "update pedidos set risco_motivo = 'conferido pelo operador' where id = $1 returning risco_motivo", [pfc]);
+  ok("operador segue editando o que não é dinheiro (motivo de risco)", r.v === "conferido pelo operador", curto(r.erro));
+  r = await como(op, "select count(*)::int r from carteira_transacoes where pedido_id = $1", [pdz]);
+  ok("operador segue LENDO o razão da carteira", Number(r.v) >= 1, curto(r.erro) + " · " + r.v);
+
+  // audit_log append-only
+  r = await como(op, "select count(*)::int r from audit_log");
+  ok("operador não lê o audit_log", temPleno && (!!r.erro || Number(r.v) === 0), r.erro ? curto(r.erro) : String(r.v));
+  r = await como(adm, "insert into audit_log (acao) values ('forjado') returning id");
+  ok("ATAQUE: admin forja linha no audit_log", temPleno && !!r.erro, curto(r.erro));
+  r = await pg_("delete from audit_log where acao = 'conclusao_forcada' returning id");
+  ok("ATAQUE: apagar linha do audit_log (nem o dono do banco)", temPleno && !!r.erro, curto(r.erro));
+  });
+
+  await secao(async () => {
+  let r;
+  // ───────────────────────── item 4 · raio no aceite ─────────────────────────
+  console.log("\n## Item 4 · raio no aceite (lista e oferta)");
+  const temRaio = !!(await q1("select 1 x from information_schema.columns where table_name = 'config' and column_name = 'raio_aceite_max_m'")).x;
+  await c.query(`update pedidos set status = 'entregue', entregue_at = now() where entregador_id = $1 and status in ('aceito','a_caminho_coleta','coletado','a_caminho_entrega')`, [ent.id]);
+  await c.query("update config set raio_m = 5000 where id = 1");
+  const posiciona = (lng, min = 0) => c.query(`update entregadores set status = 'aprovado', vehicle_type = 'moto', is_online = true,
+      posicao = st_setsrid(st_makepoint($2, -10.18), 4326)::geography, ultima_posicao_at = now() - make_interval(mins => $3) where id = $1`, [ent.id, lng, min]);
+  const buscando = async () => {
+    const id = (await q1(`insert into pedidos (estabelecimento_id, status, coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng,
+        vehicle_type, distancia_km) values ($1,'buscando','a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2) returning id`, [est.id])).id;
+    await c.query("delete from ofertas where pedido_id = $1", [id]);
+    return id;
+  };
+  const oferta = async (pid) => (await q1("insert into ofertas (pedido_id, entregador_id, expira_at) values ($1, $2, now() + interval '30 seconds') returning id", [pid, ent.id])).id;
+  // 1° de longitude em -10° ≈ 109,5 km
+  await posiciona(-48.33 - 0.165);  // ~18 km
+  let pb = await buscando();
+  r = await tenta(ent.profile_id, "select aceitar_corrida($1) r", [pb]);
+  ok("ATAQUE: entregador a ~18 km pega corrida da lista", r.v === "longe-da-coleta", r.v ?? curto(r.erro));
+  await posiciona(-48.33 - 0.073);  // ~8 km: fora do raio do despacho (5 km)
+  r = await tenta(ent.profile_id, "select aceitar_corrida($1) r", [pb]);
+  ok("ATAQUE: entregador a ~8 km (fora do raio de 5 km) pega corrida da lista", r.v === "longe-da-coleta", r.v ?? curto(r.erro));
+  await posiciona(-48.33 - 0.018);  // ~2 km
+  r = await tenta(ent.profile_id, "select aceitar_corrida($1) r", [pb]);
+  ok("entregador a ~2 km pega corrida da lista", r.v === "ok", r.v ?? curto(r.erro));
+  await posiciona(-48.33 - 0.165);
+  let of = await oferta(pb);
+  r = await tenta(ent.profile_id, "select aceitar_oferta($1) r", [of]);
+  ok("ATAQUE: oferta aceita a ~18 km (acima do teto de 15 km)", r.v === "longe-da-coleta", r.v ?? curto(r.erro));
+  await posiciona(-48.33 - 0.018, 10);
+  r = await tenta(ent.profile_id, "select aceitar_oferta($1) r", [of]);
+  ok("ATAQUE: oferta aceita com GPS parado há 10 min", r.v === "sem-gps", r.v ?? curto(r.erro));
+  await posiciona(-48.33 - 0.073);
+  r = await tenta(ent.profile_id, "select aceitar_oferta($1) r", [of]);
+  ok("oferta do fallback a ~8 km (fora do raio, dentro do teto) é aceita", r.v === "ok", r.v ?? curto(r.erro));
+  ok("config.raio_aceite_max_m existe (15 km)", temRaio);
   });
 
   // ITENS-SEGUINTES

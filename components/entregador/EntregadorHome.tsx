@@ -147,6 +147,8 @@ export default function EntregadorHome() {
     else if (r === "nao-aprovado") setMsg("Seu cadastro ainda não foi aprovado.");
     else if (r === "ocupado") setMsg("Finalize a corrida atual antes de aceitar outra.");
     else if (r === "veiculo-incompativel") setMsg("Essa corrida é para outro tipo de veículo.");
+    else if (r === "longe-da-coleta") setMsg("Você está longe demais da coleta para essa corrida.");
+    else if (r === "sem-gps") setMsg("Sem localização recente. Ative o GPS e tente de novo.");
     else setMsg("Não foi possível aceitar agora.");
     return false; // SlideConfirm volta ao início
   };

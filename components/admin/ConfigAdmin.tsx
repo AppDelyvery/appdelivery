@@ -25,11 +25,14 @@ export default function ConfigAdmin() {
   const [row, setRow] = useState<Row | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // DIN-14 (0084): preço, taxa e cobrança são do admin pleno; operador só consulta
+  const [soLeitura, setSoLeitura] = useState(false);
 
   useEffect(() => {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
+      sb.rpc("is_admin_pleno").then(({ data, error }) => { if (!error && data === false) setSoLeitura(true); });
       // PIN mora em config_privada (só admin lê) desde a 0071; o resto é a config pública
       const [{ data }, { data: priv }] = await Promise.all([
         sb.from("config").select("*").eq("id", 1).single(),
@@ -49,13 +52,16 @@ export default function ConfigAdmin() {
     const sb = getBrowserSupabase();
     const { pin_supervisor, ...publica } = row;
     const agora = new Date().toISOString();
-    const { error } = await sb!.from("config").update({ ...publica, updated_at: agora }).eq("id", 1);
-    const { error: errPin } = await sb!
+    // RLS barra em silêncio (0 linhas, sem erro): só vale "salvo" se a linha voltou do banco
+    const { data: d1, error } = await sb!.from("config").update({ ...publica, updated_at: agora }).eq("id", 1).select("id");
+    const { data: d2, error: errPin } = await sb!
       .from("config_privada")
       .update({ pin_supervisor: pin_supervisor || null, updated_at: agora })
-      .eq("id", 1);
+      .eq("id", 1)
+      .select("id");
     setSalvando(false);
-    setMsg(error || errPin ? "Falha ao salvar — você precisa ser admin." : "Configurações salvas.");
+    const ok = !error && !errPin && (d1?.length ?? 0) > 0 && (d2?.length ?? 0) > 0;
+    setMsg(ok ? "Configurações salvas." : "Falha ao salvar: só o admin principal altera preço, taxa e cobrança.");
   };
 
   if (!row)
@@ -76,6 +82,12 @@ export default function ConfigAdmin() {
 
   return (
     <AdminShell title="Configurações">
+      {soLeitura && (
+        <div className="card" style={{ padding: 14, fontSize: 13, color: "var(--muted)" }}>
+          Você está como operador: dá pra consultar, mas preço, taxa, cobrança e PIN só o admin principal altera.
+        </div>
+      )}
+      <fieldset disabled={soLeitura} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div className="card">
         <div className="card-h">
           <Icon name="money" />
@@ -168,11 +180,16 @@ export default function ConfigAdmin() {
         </div>
       </div>
 
+      </fieldset>
       {msg && <div style={{ fontSize: 12.5, fontWeight: 600, color: msg.includes("salvas") ? "var(--go-dark)" : "var(--warn)", marginBottom: 10 }}>{msg}</div>}
-      <button className="btn btn-primary" disabled={salvando} onClick={salvar}>
-        <Icon name={salvando ? "spinner" : "checkThin"} /> {salvando ? "Salvando…" : "Salvar configurações"}
-      </button>
-      <p className="hint" style={{ marginBottom: 18 }}>Mudou aqui, vale na hora pros novos pedidos. Você não depende de ninguém pra ajustar o preço.</p>
+      {!soLeitura && (
+        <>
+          <button className="btn btn-primary" disabled={salvando} onClick={salvar}>
+            <Icon name={salvando ? "spinner" : "checkThin"} /> {salvando ? "Salvando…" : "Salvar configurações"}
+          </button>
+          <p className="hint" style={{ marginBottom: 18 }}>Mudou aqui, vale na hora pros novos pedidos. Você não depende de ninguém pra ajustar o preço. Toda mudança fica registrada na trilha de auditoria.</p>
+        </>
+      )}
 
       <Operadores pin={row.pin_supervisor ?? ""} />
     </AdminShell>
