@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { validarCnpjOuCpf, mascaraCnpjOuCpf, mascaraTelefone } from "@/lib/validacao";
-import Turnstile, { TURNSTILE_ENABLED } from "./Turnstile";
+import Turnstile, { TURNSTILE_ENABLED, mensagemErroAuth } from "./Turnstile";
 import AddressAutocomplete, { type Lugar } from "../AddressAutocomplete";
 import { registrarConsentimentos } from "@/lib/legal";
 import LegalModal, { type LegalDoc } from "@/components/legal/LegalModal";
@@ -25,6 +25,7 @@ export default function CadastroNegocio() {
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(false);
   const [captcha, setCaptcha] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0); // token é de uso único
   const [aceiteTermos, setAceiteTermos] = useState(false);
   const [aceiteMkt, setAceiteMkt] = useState(false);
   const [modalDoc, setModalDoc] = useState<LegalDoc | null>(null);
@@ -98,7 +99,8 @@ export default function CadastroNegocio() {
 
       router.push("/negocio/novo-pedido");
     } catch (err) {
-      setErro(err instanceof Error ? err.message : "Falha no cadastro.");
+      setErro(mensagemErroAuth(err, "Falha no cadastro."));
+      setCaptchaReset((n) => n + 1);
     } finally {
       setCarregando(false);
     }
@@ -145,7 +147,7 @@ export default function CadastroNegocio() {
         <AddressAutocomplete label="Endereço de coleta padrão" valor={enderecoLugar} onSelecionar={setEnderecoLugar} placeholder="Rua, nº, bairro · Palmas-TO" />
         <p className="hint" style={{ marginTop: -2 }}>É daqui que suas entregas saem por padrão. Dá pra mudar a cada pedido.</p>
 
-        <Turnstile onToken={setCaptcha} />
+        <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
 
         <label className="consent">
           <input type="checkbox" checked={aceiteTermos} onChange={(e) => setAceiteTermos(e.target.checked)} />

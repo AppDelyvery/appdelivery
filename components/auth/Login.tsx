@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
-import Turnstile, { TURNSTILE_ENABLED } from "./Turnstile";
+import Turnstile, { TURNSTILE_ENABLED, mensagemErroAuth } from "./Turnstile";
 
 // Manda cada papel pro seu painel.
 function rotaPorPapel(role?: string) {
@@ -22,6 +22,7 @@ export default function Login() {
   const [carregando, setCarregando] = useState(false);
   const [checando, setChecando] = useState(true);
   const [captcha, setCaptcha] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0); // token é de uso único
 
   // O PWA abre aqui (start_url). Se já há sessão, vai direto pro painel do papel —
   // não fica preso no login nem cai na vitrine.
@@ -75,7 +76,8 @@ export default function Login() {
       const { data: perfil } = await sb.from("profiles").select("role").eq("id", data.user.id).single();
       router.push(rotaPorPapel((perfil as { role?: string } | null)?.role));
     } catch (err) {
-      setErro(err instanceof Error ? err.message : "E-mail ou senha inválidos.");
+      setErro(mensagemErroAuth(err, "E-mail ou senha inválidos."));
+      setCaptchaReset((n) => n + 1);
     } finally {
       setCarregando(false);
     }
@@ -114,7 +116,7 @@ export default function Login() {
           <input className="input" type="password" value={senha} onChange={(e) => setSenha(e.target.value)} required />
         </div>
 
-        <Turnstile onToken={setCaptcha} />
+        <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
 
         {erro && (
           <div className="trust-banner" style={{ background: "var(--warn-bg)", borderColor: "#f3d6a8", color: "var(--warn)" }}>

@@ -7,7 +7,7 @@ import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import type { Veiculo } from "@/lib/precos";
 import { validarCPF, mascaraCPF, mascaraTelefone } from "@/lib/validacao";
-import Turnstile, { TURNSTILE_ENABLED } from "./Turnstile";
+import Turnstile, { TURNSTILE_ENABLED, mensagemErroAuth } from "./Turnstile";
 import { registrarConsentimentos } from "@/lib/legal";
 import LegalModal, { type LegalDoc } from "@/components/legal/LegalModal";
 
@@ -18,6 +18,7 @@ export default function CadastroEntregador() {
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(false);
   const [captcha, setCaptcha] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0); // token é de uso único
   const [aceiteTermos, setAceiteTermos] = useState(false);
   const [aceiteVerif, setAceiteVerif] = useState(false);
   const [aceiteMkt, setAceiteMkt] = useState(false);
@@ -92,7 +93,8 @@ export default function CadastroEntregador() {
 
       router.push("/entregador");
     } catch (err) {
-      setErro(err instanceof Error ? err.message : "Falha no cadastro.");
+      setErro(mensagemErroAuth(err, "Falha no cadastro."));
+      setCaptchaReset((n) => n + 1);
     } finally {
       setCarregando(false);
     }
@@ -150,7 +152,7 @@ export default function CadastroEntregador() {
           </div>
         </div>
 
-        <Turnstile onToken={setCaptcha} />
+        <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
 
         <label className="consent">
           <input type="checkbox" checked={aceiteTermos} onChange={(e) => setAceiteTermos(e.target.checked)} />
