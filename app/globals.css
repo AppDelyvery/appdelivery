@@ -589,6 +589,11 @@ tr:hover td { background: var(--bg); }
 .e99-st .s { font-size: 12px; color: var(--muted); line-height: 1.35; }
 .e99-st.instavel .d { background: var(--warn-bg); color: var(--warn); }
 .e99-st.offline .d { background: var(--danger-bg); color: var(--danger); }
+/* pausar novas ofertas (0082): segue online sem receber corrida nova */
+.e99-pausa { margin-left: auto; flex-shrink: 0; height: 34px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line, #e5e7eb); background: #fff; color: var(--ink); font: inherit; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.e99-pausa svg { width: 14px; height: 14px; }
+.e99-pausa.on { background: var(--warn-bg); border-color: #f3d6a8; color: var(--warn); }
+.e99-pausa:disabled { opacity: .6; cursor: default; }
 .e99-radar { width: 14px; height: 14px; border-radius: 50%; background: var(--go); position: relative; }
 .e99-radar::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 2px solid var(--go); opacity: .4; animation: e99pulso 1.6s ease-out infinite; }
 @keyframes e99pulso { from { transform: scale(.5); opacity: .7; } to { transform: scale(1.5); opacity: 0; } }

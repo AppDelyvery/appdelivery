@@ -35,7 +35,7 @@ export default function EntregadorHome() {
   const router = useRouter();
   const { setView, setPedidoId } = useEntregador();
   const { pos: gps, erro: gpsErro } = useGeolocation(true);
-  const { online, busy, erro, alternar } = useDisponibilidade();
+  const { online, pausado, busy, erro, alternar, pausar } = useDisponibilidade();
   useAtualizarPosicao(online, gps);
   useWakeLock(true);
   const { oferta, aceitar, recusar } = useMinhaOferta(online);
@@ -270,11 +270,27 @@ export default function EntregadorHome() {
 
           {online ? (
             <div className={`e99-st ${status.nivel}`}>
-              <span className="d">{status.nivel === "conectado" ? <span className="e99-radar" /> : <Icon name="alert" />}</span>
+              <span className="d">{status.nivel === "conectado" ? (pausado ? <Icon name="clock" /> : <span className="e99-radar" />) : <Icon name="alert" />}</span>
               <div>
-                <div className="t">{status.nivel === "conectado" ? "Procurando entregas" : status.texto}</div>
-                <div className="s">{status.nivel === "conectado" ? "Fique por perto. A próxima entrega da sua região aparece aqui." : status.detalhe}</div>
+                <div className="t">{status.nivel !== "conectado" ? status.texto : pausado ? "Ofertas pausadas" : "Procurando entregas"}</div>
+                <div className="s">
+                  {status.nivel !== "conectado"
+                    ? status.detalhe
+                    : pausado
+                      ? "Você segue online, mas não recebe corrida nova até retomar."
+                      : "Fique por perto. A próxima entrega da sua região aparece aqui."}
+                </div>
               </div>
+              <button
+                className={`e99-pausa${pausado ? " on" : ""}`}
+                role="switch"
+                aria-checked={pausado}
+                disabled={busy}
+                onClick={() => pausar(!pausado)}
+              >
+                {pausado ? <Icon name="play" /> : <Icon name="stop" />}
+                {pausado ? "Retomar" : "Pausar"}
+              </button>
             </div>
           ) : (
             <div className="e99-pend">

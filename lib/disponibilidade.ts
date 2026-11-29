@@ -8,6 +8,7 @@ import type { LngLat } from "./rota";
 // Reflete entregadores.is_online; liga/desliga via RPC definir_disponibilidade.
 export function useDisponibilidade() {
   const [online, setOnline] = useState(false);
+  const [pausado, setPausado] = useState(false); // online, mas sem receber oferta nova (0082)
   const [busy, setBusy] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
@@ -16,8 +17,14 @@ export function useDisponibilidade() {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      const { data } = await sb.from("entregadores").select("is_online").limit(1).maybeSingle();
-      if (data) setOnline(!!(data as { is_online?: boolean }).is_online);
+      let { data, error } = await sb.from("entregadores").select("is_online, ofertas_pausadas").limit(1).maybeSingle();
+      // banco sem a coluna da 0082 ainda: lê só o online (não derruba o Conectar)
+      if (error) ({ data } = await sb.from("entregadores").select("is_online").limit(1).maybeSingle());
+      const d = data as { is_online?: boolean; ofertas_pausadas?: boolean } | null;
+      if (d) {
+        setOnline(!!d.is_online);
+        setPausado(!!d.is_online && !!d.ofertas_pausadas);
+      }
     })();
   }, []);
 
@@ -37,9 +44,25 @@ export function useDisponibilidade() {
       return;
     }
     setOnline(proximo);
+    if (!proximo) setPausado(false); // desconectar zera a pausa (igual ao banco)
   }, []);
 
-  return { online, busy, erro, alternar };
+  // Pausar novas ofertas: segue online, o despacho só não manda corrida nova.
+  const pausar = useCallback(async (p: boolean) => {
+    const sb = getBrowserSupabase();
+    if (!sb) return;
+    setBusy(true);
+    setErro(null);
+    const { data, error } = await sb.rpc("pausar_ofertas", { p_pausar: p });
+    setBusy(false);
+    if (error) {
+      setErro("Não deu pra mudar a pausa agora. Tente de novo.");
+      return;
+    }
+    setPausado(data === "pausado");
+  }, []);
+
+  return { online, pausado, busy, erro, alternar, pausar };
 }
 
 // Envia posição enquanto online (best-effort, ignora erro).

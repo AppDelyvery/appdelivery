@@ -41,6 +41,12 @@ async function pg_(sql, p = []) {
   try { const r = await c.query(sql, p); await c.query("release savepoint p"); return { v: r.rows[0] ? Object.values(r.rows[0])[0] : undefined }; }
   catch (e) { await c.query("rollback to savepoint p"); return { erro: e.message }; }
 }
+// cada item roda isolado: erro (ex.: coluna que só existe com a migration) não derruba os outros
+async function secao(fn) {
+  await c.query("savepoint s");
+  try { await fn(); await c.query("release savepoint s"); }
+  catch (e) { falhas++; console.log("FALHA · item abortado → " + String(e.message).slice(0, 90)); await c.query("rollback to savepoint s"); }
+}
 const curto = (e) => (e ? String(e).slice(0, 90) : "ok");
 
 try {
@@ -87,6 +93,50 @@ try {
       (select count(*) from estabelecimentos where cnpj is not null and btrim(cnpj) <> '') cnpj_total`);
     console.log(`  info · já no banco: ${ruins.cpf_ruim}/${ruins.cpf_total} CPF inválidos · ${ruins.cnpj_ruim}/${ruins.cnpj_total} CNPJ inválidos (ficam; a regra vale ao entrar/mudar)`);
   }
+
+  await secao(async () => {
+  let r;
+  // ───────────────────────── item 3a · pausar ofertas ─────────────────────────
+  console.log("\n## Item 3a · pausar novas ofertas (segue online)");
+  // praça isolada: só o nosso entregador online, perto da coleta, GPS fresco, sem corrida ativa
+  await c.query("update entregadores set is_online = false where id <> $1", [ent.id]);
+  await c.query(`update pedidos set status = 'cancelado' where entregador_id = $1 and status in ('aceito','a_caminho_coleta','coletado','a_caminho_entrega')`, [ent.id]);
+  await c.query(`update entregadores set status = 'aprovado', vehicle_type = 'moto', is_online = true,
+      posicao = st_setsrid(st_makepoint(-48.3301, -10.1801), 4326)::geography, ultima_posicao_at = now() where id = $1`, [ent.id]);
+  await c.query("update ofertas set status = 'expirada' where entregador_id = $1 and status = 'ofertada'", [ent.id]);
+  const novoPedido = async () => (await q1(`insert into pedidos (estabelecimento_id, status, coleta_endereco, coleta_lat, coleta_lng,
+      entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km, preco_total, preco_entregador, preco_plataforma)
+    values ($1,'buscando','a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2,10,8,2) returning id`, [est.id])).id;
+  const temPausa = await temFn("pausar_ofertas");
+  r = await como(ent.profile_id, "select pausar_ofertas(true) r");
+  ok("entregador online pausa as ofertas (RPC)", r.v === "pausado", curto(r.erro) + (r.v ? " · " + r.v : ""));
+  const p3a = await novoPedido();
+  await pg_("update ofertas set status = 'expirada' where pedido_id = $1", [p3a]); // zera o que o trigger de 'buscando' tenha ofertado
+  r = await pg_("select ofertar_proximo($1) r", [p3a]);
+  const recebeu = !!(await q1("select 1 x from ofertas where pedido_id = $1 and entregador_id = $2 and status = 'ofertada'", [p3a, ent.id])).x;
+  ok("ATAQUE: entregador PAUSADO ainda recebe oferta nova do despacho", temPausa && !recebeu, recebeu ? "recebeu oferta" : (temPausa ? "não recebeu" : "sem a 0082 não há pausa"));
+  const online = (await q1("select is_online o from entregadores where id = $1", [ent.id])).o;
+  ok("pausado continua online", online === true);
+  r = await pg_("select qtd_entregadores_praca($1) r", [p3a]);
+  ok("loja não conta o pausado como 'entregador na praça'", temPausa && Number(r.v) === 0, String(r.v ?? r.erro));
+  r = await como(ent.profile_id, "update entregadores set ofertas_pausadas = false where profile_id = auth.uid() returning ofertas_pausadas");
+  const aindaPausado = (await q1("select ofertas_pausadas p from entregadores where id = $1", [ent.id])).p;
+  ok("update direto da coluna é desfeito pelo guard (só a RPC muda)", aindaPausado === true, String(aindaPausado));
+  r = await como(ent.profile_id, "select pausar_ofertas(false) r");
+  await pg_("update ofertas set status = 'expirada' where pedido_id = $1", [p3a]);
+  await pg_("delete from ofertas where pedido_id = $1", [p3a]);
+  r = await pg_("select ofertar_proximo($1) r", [p3a]);
+  const recebeu2 = !!(await q1("select 1 x from ofertas where pedido_id = $1 and entregador_id = $2 and status = 'ofertada'", [p3a, ent.id])).x;
+  ok("retomou → volta a receber oferta", recebeu2, curto(r.erro));
+  await pg_("update ofertas set status = 'expirada' where entregador_id = $1 and status = 'ofertada'", [ent.id]);
+  await como(ent.profile_id, "select pausar_ofertas(true) r");
+  await como(ent.profile_id, "select definir_disponibilidade(false) r");
+  const zerou = (await q1("select ofertas_pausadas p from entregadores where id = $1", [ent.id])).p;
+  ok("desconectar zera a pausa (próximo login entra recebendo)", temPausa && zerou === false, String(zerou));
+  r = await como(ent.profile_id, "select pausar_ofertas(true) r");
+  ok("offline não pausa (pausa é só pra quem está online)", !!r.erro, curto(r.erro));
+
+  });
 
   // ITENS-SEGUINTES
 } catch (e) {
