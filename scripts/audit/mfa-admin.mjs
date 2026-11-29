@@ -35,7 +35,17 @@ try {
   if (su.error || !su.data.session) throw new Error(su.error?.message ?? "sem sessão");
   uid = su.data.user.id;
   await db.query("insert into profiles (id, role, nome) values ($1, 'admin', 'E2E mfa') on conflict (id) do update set role = 'admin'", [uid]);
-  ok("admin sem MFA continua admin (não trava ninguém)", await ehAdmin(a));
+  ok("0079: admin sem o código cadastrado NÃO é admin no banco", !(await ehAdmin(a)));
+  if (BASE) {
+    const jar0 = new Map();
+    const c0 = createServerClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
+      cookies: { getAll: () => [...jar0].map(([name, value]) => ({ name, value })), setAll: (l) => l.forEach(({ name, value }) => jar0.set(name, value)) },
+    });
+    await c0.auth.signInWithPassword({ email, password: senha });
+    const r0 = await fetch(`${BASE}/admin/financeiro`, { headers: { cookie: [...jar0].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("; ") }, redirect: "manual" });
+    const h0 = await r0.text();
+    ok("tela: sem código cadastrado, /admin/financeiro só mostra o cadastro da 2ª etapa", r0.status === 200 && h0.includes("Segurança da conta") && h0.includes("Verificação em 2 etapas"), `${r0.status}`);
+  }
 
   const en = await a.auth.mfa.enroll({ factorType: "totp", friendlyName: "teste" });
   if (en.error) throw new Error("enroll: " + en.error.message);

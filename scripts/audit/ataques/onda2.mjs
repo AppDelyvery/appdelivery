@@ -19,7 +19,7 @@ async function caso(nome, como, sql, espera) {
   let res, erro;
   try {
     if (como !== "postgres") {
-      const claims = como === "anon" ? { role: "anon" } : { sub: ids[como], role: "authenticated" };
+      const claims = como === "anon" ? { role: "anon" } : { sub: ids[como], role: "authenticated", aal: process.env.ADMIN_AAL1 ? "aal1" : "aal2" };
       await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
       await c.query("select set_config('request.jwt.claim.sub', $1, true)", [claims.sub ?? ""]);
       await c.query(`set local role ${como === "anon" ? "anon" : "authenticated"}`);

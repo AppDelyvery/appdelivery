@@ -8,7 +8,7 @@ import { getBrowserSupabase } from "@/lib/supabase/browser";
 type Cadastro = { id: string; qr: string; secret: string };
 
 // Verificação em 2 etapas do admin (TOTP). Depois de ativar, a conta só vale como admin com o código (0076).
-export default function SegurancaAdmin() {
+export default function SegurancaAdmin({ obrigatorio = false }: { obrigatorio?: boolean }) {
   const [ativo, setAtivo] = useState<boolean | null>(null);
   const [cad, setCad] = useState<Cadastro | null>(null);
   const [codigo, setCodigo] = useState("");
@@ -51,6 +51,8 @@ export default function SegurancaAdmin() {
     setCad(null);
     setCodigo("");
     await ler(); // read-after-write: o status vem do Auth, não do clique
+    // a sessão já subiu para aal2: recarrega o painel de verdade
+    if (obrigatorio) return window.location.assign("/admin");
     setMsg("Verificação em 2 etapas ativada. No próximo login o código será pedido.");
   }
 
@@ -73,6 +75,12 @@ export default function SegurancaAdmin() {
 
         {ativo === false && !cad && (
           <>
+            {obrigatorio && (
+              <div className="trust-banner">
+                <Icon name="shield" />
+                <div>Para entrar no painel admin, ative a verificação em 2 etapas. Leva 1 minuto.</div>
+              </div>
+            )}
             <p className="hint">
               Quem tem acesso ao admin mexe em dinheiro, aprovação de entregador e antecedentes. Com a verificação em 2 etapas, a senha sozinha não
               basta: o login também pede um código do celular (Google Authenticator, Microsoft Authenticator ou similar).
