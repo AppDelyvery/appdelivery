@@ -996,3 +996,14 @@ tr:hover td { background: var(--bg); }
   .content.rs99 > #map { order: -1; flex-shrink: 0; }
   .content.rs99 > .panel { flex-shrink: 0; }
 }
+/* barra do topo entre 1024 e 1279 px: admin tem 5 grupos + Sair. O e-mail sai da barra (fica no
+   title do Sair) e o espaçamento encolhe para a nav não transbordar. */
+.tn99-logo { flex-shrink: 0; }
+.tn99-nav { min-width: 0; }
+.tn99-dir { flex-shrink: 0; }
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .tn99-dir .topbar-email { display: none; }
+  .tn99-bar { gap: 10px; padding: 0 14px; }
+  .tn99-nav { gap: 0; }
+  .tn99-g { padding: 0 9px; }
+}

@@ -30,7 +30,7 @@ export default function UserMenu() {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
       <span className="topbar-email" style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</span>
-      <button className="btn btn-ghost" style={{ width: "auto", padding: "6px 12px", fontSize: 12 }} onClick={sair}>
+      <button className="btn btn-ghost" style={{ width: "auto", padding: "6px 12px", fontSize: 12 }} onClick={sair} title={`Sair de ${email}`}>
         <Icon name="arrow" /> Sair
       </button>
     </div>

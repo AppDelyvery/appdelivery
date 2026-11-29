@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { navNegocio, usePapelNegocio } from "./NegocioShell";
 import AppShell, { type ShellNavGroup } from "../AppShell";
 import BotaoSuporte from "../BotaoSuporte";
 import SlideConfirm from "../SlideConfirm";
@@ -51,6 +53,8 @@ export default function NovoPedidoFlow() {
   const { view, setView, frac, running, done, eta, setRouteMeta, pedido } = useEntrega();
   const posReal = usePosicaoAoVivo(pedido?.token ?? null);
   const emAndamento = (["matching", "tracking", "done"] as NegocioView[]).includes(view);
+  const pathname = usePathname();
+  const papelNegocio = usePapelNegocio();
   // coleta/entrega vivem no pai p/ o mapa de prévia (rota negócio→destino) refletir as escolhas.
   const [coleta, setColeta] = useState<Lugar | null>(null);
   const [entrega, setEntrega] = useState<Lugar | null>(null);
@@ -95,42 +99,10 @@ export default function NovoPedidoFlow() {
     return () => clearTimeout(t);
   }, [toastStatus]);
 
-  const nav: ShellNavGroup[] = [
-    {
-      group: "Operação",
-      items: [
-        { ic: "pkg", label: "Nova entrega", active: view === "form", onClick: () => setView("form") },
-        { ic: "moto", label: "Em andamento", active: emAndamento, onClick: () => setView("tracking"), disabled: !emAndamento },
-        { ic: "pin", label: "Entregas ativas", href: "/negocio/entregas" },
-        { ic: "list", label: "Histórico", href: "/negocio/historico" },
-        { ic: "chart", label: "Relatórios", href: "/negocio/relatorios" },
-      ],
-    },
-    { group: "Financeiro", items: [{ ic: "money", label: "Carteira", href: "/negocio/carteira" }] },
-    {
-      group: "Gestão",
-      items: [
-        { ic: "star", label: "Avaliações", href: "/negocio/avaliacoes" },
-        { ic: "bolt", label: "Integração / API", href: "/negocio/integracao" },
-      ],
-    },
-    {
-      group: "Conta",
-      items: [
-        { ic: "building", label: "Meu negócio", href: "/negocio/perfil" },
-        { ic: "send", label: "Comunicados", href: "/negocio/comunicados" },
-        { ic: "help", label: "Central de ajuda", href: "/negocio/ajuda" },
-        { ic: "settings", label: "Configurações", href: "/negocio/configuracoes" },
-      ],
-    },
-    {
-      group: "Sobre",
-      items: [
-        { ic: "report", label: "Termos de uso", href: "/termos" },
-        { ic: "shield", label: "Privacidade", href: "/privacidade" },
-      ],
-    },
-  ];
+  const nav: ShellNavGroup[] = navNegocio(pathname, papelNegocio, {
+    novaEntrega: { ic: "pkg", label: "Nova entrega", active: view === "form", onClick: () => setView("form") },
+    emAndamento: { ic: "moto", label: "Em andamento", active: emAndamento, onClick: () => setView("tracking"), disabled: !emAndamento },
+  });
 
   const topo = topoAcompanhamento(view, statusReal);
 
@@ -215,15 +187,19 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      const { data } = await sb.from("estabelecimentos").select("endereco,lat,lng").limit(1).maybeSingle();
+      // loja do usuário pelo mesmo caminho da RLS/criarPedido (estab_do_usuario): admin ou conta
+      // com vínculo duplo não pega "uma loja qualquer".
+      const { data: estId } = await sb.rpc("estab_do_usuario");
+      if (!estId) return;
+      const { data } = await sb.from("estabelecimentos").select("endereco,lat,lng").eq("id", estId as string).maybeSingle();
       const d = data as { endereco: string | null; lat: number | null; lng: number | null } | null;
       if (d?.endereco && d.lat != null && d.lng != null) {
         const lugar = { endereco: d.endereco, lat: d.lat, lng: d.lng };
         setNegocioEndereco(lugar);
         setColeta((c) => c ?? lugar);
       }
-      // recentes: últimos destinos do próprio negócio (colunas já liberadas em pedidos; RLS limita ao negócio)
-      const { data: ult } = await sb.from("pedidos").select("entrega_endereco,entrega_lat,entrega_lng,cliente_final_nome").order("created_at", { ascending: false }).limit(15);
+      // recentes: últimos destinos da própria loja (filtro explícito por loja, além da RLS)
+      const { data: ult } = await sb.from("pedidos").select("entrega_endereco,entrega_lat,entrega_lng,cliente_final_nome").eq("estabelecimento_id", estId as string).order("created_at", { ascending: false }).limit(15);
       const vistos = new Set<string>();
       const recs: { endereco: string; lat: number; lng: number; nome: string | null }[] = [];
       for (const r of (ult ?? []) as { entrega_endereco: string | null; entrega_lat: number | null; entrega_lng: number | null; cliente_final_nome: string | null }[]) {
@@ -236,7 +212,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
       const { data: papel } = await sb.rpc("meu_papel_negocio");
       if (papel === "dono" || papel === "gerente") {
         setPleno(true);
-        const { data: sd } = await sb.from("estabelecimentos").select("saldo_carteira").limit(1).maybeSingle();
+        const { data: sd } = await sb.from("estabelecimentos").select("saldo_carteira").eq("id", estId as string).maybeSingle();
         setSaldo((sd as { saldo_carteira?: number } | null)?.saldo_carteira ?? 0);
       }
     })();

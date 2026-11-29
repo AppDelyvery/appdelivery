@@ -55,8 +55,9 @@ export default function SlideConfirm({
     try {
       if ((await onConfirm()) === false) voltar();
     } catch (err) {
+      // o erro fica registrado, mas não é relançado: com "void disparar()" viraria unhandled rejection
       voltar();
-      throw err;
+      console.error(err);
     }
   };
 

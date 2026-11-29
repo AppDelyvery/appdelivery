@@ -388,12 +388,10 @@ function useCancelarCorrida() {
   };
 }
 
-// Menu "Mais" da corrida (padrão B): endereços, ajuda e, só depois da coleta (Rota),
-// telefone de quem recebe e cancelar, como era antes do redesign.
+// Menu "Mais" da corrida (padrão B): endereços, ajuda e, só na Rota, cancelar, como era antes
+// do redesign. O telefone de quem recebe não aparece para o entregador (antes também não aparecia).
 function MaisCorrida({ pedido, onFechar, onCancelar }: { pedido: PedidoAtivo | null; onFechar: () => void; onCancelar?: () => void }) {
   const { pedidoId } = useEntregador();
-  const coletado = pedido?.status === "coletado" || pedido?.status === "a_caminho_entrega";
-  const tel = coletado ? pedido?.cliente_final_telefone?.replace(/\D/g, "") || null : null;
   return (
     <div className="c99-veu" onClick={onFechar}>
       <div className="c99-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Mais opções da corrida">
@@ -407,15 +405,12 @@ function MaisCorrida({ pedido, onFechar, onCancelar }: { pedido: PedidoAtivo | n
           <div className="p"><span className="m d" /><div><div className="a">{pedido?.entrega_endereco ?? "—"}</div><div className="s">{pedido?.cliente_final_nome ? `entrega · ${pedido.cliente_final_nome}` : "entrega"}</div></div></div>
         </div>
         <div className="gh">Contato e ajuda</div>
-        {tel && (
-          <a className="c99-op" href={`tel:${tel}`}><Icon name="phone" /> Ligar para quem recebe <Icon name="chev" className="chev" /></a>
-        )}
         <a className="c99-op" href="/entregador/ajuda"><Icon name="help" /> Central de ajuda <Icon name="chev" className="chev" /></a>
         {pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
         {onCancelar && (
           <>
             <div className="gh">Corrida</div>
-            <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar corrida <Icon name="chev" className="chev" /></button>
+            <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar entrega <Icon name="chev" className="chev" /></button>
           </>
         )}
       </div>
@@ -548,9 +543,6 @@ function Rota({ pedido }: { pedido: PedidoAtivo | null }) {
           <div className="n">{pedido?.cliente_final_nome || "Quem recebe"}</div>
           <div className="r">{pedido?.descricao || "Encomenda"}</div>
         </div>
-        {(pedido?.status === "coletado" || pedido?.status === "a_caminho_entrega") && pedido?.cliente_final_telefone && (
-          <a className="c99-cir" href={`tel:${pedido.cliente_final_telefone.replace(/\D/g, "")}`} aria-label="Ligar para quem recebe"><Icon name="phone" /></a>
-        )}
         <button className="c99-cir" onClick={() => setMais(true)} aria-label="Mais opções"><Icon name="more" /></button>
       </div>
       <div className="c99-etas">

@@ -86,7 +86,16 @@ export default function EntregadorHome() {
         const soma = (l: typeof lista) => l.reduce((s, x) => s + (x.preco_entregador ?? 0), 0);
         const hoje = lista.filter((x) => t(x) >= inicioDoDia());
         const semana = lista.filter((x) => t(x) >= Date.now() - 7 * 86400000);
-        const ult = [...lista].sort((a, b) => t(b) - t(a))[0];
+        // última corrida: a última de sempre (query própria), não só a dos últimos 7 dias
+        const { data: u } = await sb
+          .from("pedidos")
+          .select("preco_entregador,entregue_at")
+          .eq("status", "entregue")
+          .not("entregue_at", "is", null)
+          .order("entregue_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const ult = u as { preco_entregador: number | null } | null;
         setResumo({ hoje: soma(hoje), semana: soma(semana), entregasSemana: semana.length, ultima: ult ? ult.preco_entregador ?? 0 : null });
       }
     })();
