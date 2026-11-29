@@ -1,7 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
-import { getConfig } from "@/lib/config";
+import { conferirPin } from "@/lib/config";
 
 export type AprovarResult = { ok: true } | { ok: false; motivo: string };
 
@@ -16,8 +16,7 @@ export async function aprovarEntregador(entregadorId: string, pin: string): Prom
   } = await sb.auth.getUser();
   if (!user) return { ok: false, motivo: "nao-autenticado" };
 
-  const cfg = await getConfig(sb);
-  if (cfg.pin && pin !== cfg.pin) return { ok: false, motivo: "pin-invalido" };
+  if (!(await conferirPin(sb, pin))) return { ok: false, motivo: "pin-invalido" };
 
   const { error } = await sb.from("entregadores").update({ status: "aprovado" }).eq("id", entregadorId);
   if (error) return { ok: false, motivo: error.message };

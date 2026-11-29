@@ -1,7 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
-import { getConfig } from "@/lib/config";
+import { conferirPin } from "@/lib/config";
 
 export type ModResult = { ok: true } | { ok: false; motivo: string };
 
@@ -13,8 +13,7 @@ export async function definirAtivoNegocio(id: string, ativo: boolean, pin: strin
     data: { user },
   } = await sb.auth.getUser();
   if (!user) return { ok: false, motivo: "nao-autenticado" };
-  const cfg = await getConfig(sb);
-  if (cfg.pin && pin !== cfg.pin) return { ok: false, motivo: "pin-invalido" };
+  if (!(await conferirPin(sb, pin))) return { ok: false, motivo: "pin-invalido" };
   const { error } = await sb.from("estabelecimentos").update({ ativo }).eq("id", id);
   if (error) return { ok: false, motivo: error.message };
   return { ok: true };

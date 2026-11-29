@@ -1,7 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
-import { getConfig } from "@/lib/config";
+import { conferirPin } from "@/lib/config";
 
 export type OpResult = { ok: true } | { ok: false; motivo: string };
 
@@ -13,8 +13,7 @@ export async function promoverOperador(email: string, ativar: boolean, pin: stri
     data: { user },
   } = await sb.auth.getUser();
   if (!user) return { ok: false, motivo: "nao-autenticado" };
-  const cfg = await getConfig(sb);
-  if (cfg.pin && pin !== cfg.pin) return { ok: false, motivo: "pin-invalido" };
+  if (!(await conferirPin(sb, pin))) return { ok: false, motivo: "pin-invalido" };
   const { data, error } = await sb.rpc("definir_operador", { p_email: email, p_ativar: ativar });
   if (error) return { ok: false, motivo: error.message };
   if (data === "ok") return { ok: true };

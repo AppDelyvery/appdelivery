@@ -27,12 +27,30 @@ drop policy if exists config_write on public.config;
 create policy config_write on public.config for update using (is_admin_pleno()) with check (is_admin_pleno());
 drop policy if exists config_privada_admin_upd on public.config_privada;
 create policy config_privada_admin_upd on public.config_privada for update using (is_admin_pleno()) with check (is_admin_pleno());
+-- PIN de supervisor e segredo do push: nem LER o operador lê. A tela do operador confere o PIN
+-- pela RPC pin_confere (abaixo), sem nunca receber o valor.
+drop policy if exists config_privada_admin_sel on public.config_privada;
+create policy config_privada_admin_sel on public.config_privada for select to authenticated using (is_admin_pleno());
+
+create or replace function public.pin_confere(p_pin text)
+ returns boolean language plpgsql security definer stable set search_path to 'public'
+as $function$
+declare v_pin text;
+begin
+  if not is_admin() then return false; end if;
+  select pin_supervisor into v_pin from config_privada where id = 1;
+  return v_pin is null or v_pin = '' or v_pin = coalesce(p_pin, '');
+end; $function$;
+revoke all on function public.pin_confere(text) from public, anon;
+grant execute on function public.pin_confere(text) to authenticated;
 
 -- operador lê o razão; escrever na mão é só do admin pleno
 drop policy if exists carteira_admin on public.carteira_transacoes;
+drop policy if exists carteira_admin_sel on public.carteira_transacoes;
 create policy carteira_admin_sel on public.carteira_transacoes for select using (is_admin());
 create policy carteira_admin on public.carteira_transacoes for all using (is_admin_pleno()) with check (is_admin_pleno());
 drop policy if exists pagamentos_admin on public.pagamentos;
+drop policy if exists pagamentos_admin_sel on public.pagamentos;
 create policy pagamentos_admin_sel on public.pagamentos for select using (is_admin());
 create policy pagamentos_admin on public.pagamentos for all using (is_admin_pleno()) with check (is_admin_pleno());
 
@@ -55,6 +73,17 @@ begin
       raise exception 'so-admin: operador nao altera %', v_c using errcode = '42501';
     end if;
   end loop;
+  -- status e entregador também são dinheiro: 'entregue' dispara creditar_entregador, 'cancelado'
+  -- dispara estornar_pedido, e trocar o entregador muda quem recebe. Operador usa as RPCs do
+  -- despacho (admin_reatribuir_pedido / admin_cancelar_pedido), que rodam como sistema.
+  if tg_table_name = 'pedidos' then
+    if new.entregador_id is distinct from old.entregador_id then
+      raise exception 'so-admin: operador nao troca o entregador (use reatribuir)' using errcode = '42501';
+    end if;
+    if new.status is distinct from old.status and new.status::text in ('entregue', 'cancelado') then
+      raise exception 'so-admin: operador nao marca % direto', new.status using errcode = '42501';
+    end if;
+  end if;
   return new;
 end; $function$;
 

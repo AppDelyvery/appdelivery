@@ -32,13 +32,18 @@ export default function ConfigAdmin() {
     (async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      sb.rpc("is_admin_pleno").then(({ data, error }) => { if (!error && data === false) setSoLeitura(true); });
-      // PIN mora em config_privada (só admin lê) desde a 0071; o resto é a config pública
+      const { data: pleno, error: ePleno } = await sb.rpc("is_admin_pleno");
+      const operador = !ePleno && pleno === false;
+      if (operador) setSoLeitura(true);
+      // PIN mora em config_privada (0071) e desde a 0084 só o admin pleno lê: o operador nem pede
       const [{ data }, { data: priv }] = await Promise.all([
         sb.from("config").select("*").eq("id", 1).single(),
-        sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle(),
+        operador
+          ? Promise.resolve({ data: null })
+          : sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle(),
       ]);
-      if (data) setRow({ ...(data as Row), pin_supervisor: priv?.pin_supervisor ?? null });
+      const pinLido = (priv as { pin_supervisor?: string | null } | null)?.pin_supervisor ?? null;
+      if (data) setRow({ ...(data as Row), pin_supervisor: pinLido });
     })();
   }, []);
 

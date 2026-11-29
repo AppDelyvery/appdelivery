@@ -1,7 +1,7 @@
 "use server";
 
 import { getServerSupabase } from "@/lib/supabase/server";
-import { getConfig } from "@/lib/config";
+import { conferirPin } from "@/lib/config";
 
 export type StatusEntregador = "aprovado" | "recusado" | "suspenso" | "em_verificacao";
 export type ModResult = { ok: true } | { ok: false; motivo: string };
@@ -17,8 +17,7 @@ export async function definirStatusEntregador(id: string, status: StatusEntregad
   } = await sb.auth.getUser();
   if (!user) return { ok: false, motivo: "nao-autenticado" };
 
-  const cfg = await getConfig(sb);
-  if (cfg.pin && pin !== cfg.pin) return { ok: false, motivo: "pin-invalido" };
+  if (!(await conferirPin(sb, pin))) return { ok: false, motivo: "pin-invalido" };
 
   const { error } = await sb.from("entregadores").update({ status }).eq("id", id);
   if (error) return { ok: false, motivo: error.message };

@@ -49,11 +49,19 @@ function mapRow(r: Record<string, unknown> | null): Config {
 // Lê a config (id=1). Aceita client de browser ou de server. Default se não houver.
 export async function getConfig(sb: SupabaseClient | null): Promise<Config> {
   if (!sb) return CONFIG_DEFAULT;
-  // PIN mora em config_privada desde a 0071 (só admin lê; para os demais volta vazio → pin null)
-  const [{ data }, { data: priv }] = await Promise.all([
-    sb.from("config").select("*").eq("id", 1).single(),
-    sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle(),
-  ]);
-  const r = data as Record<string, unknown> | null;
-  return mapRow(r ? { ...r, pin_supervisor: priv?.pin_supervisor ?? null } : null);
+  // O PIN mora em config_privada (0071) e desde a 0084 só o admin pleno lê: getConfig não traz
+  // mais o PIN (pin fica null). Para conferir o PIN digitado, use conferirPin.
+  const { data } = await sb.from("config").select("*").eq("id", 1).single();
+  return mapRow((data as Record<string, unknown> | null) ?? null);
+}
+
+// Confere o PIN de supervisor no banco (RPC pin_confere, 0084) sem expor o valor a quem digita.
+// Sem PIN cadastrado → libera, como antes. Se a RPC ainda não existe (banco sem a 0084), cai no
+// caminho antigo: lê o PIN de config_privada (que, nesse banco, o admin/operador ainda lê).
+export async function conferirPin(sb: SupabaseClient, pin: string): Promise<boolean> {
+  const { data, error } = await sb.rpc("pin_confere", { p_pin: pin });
+  if (!error) return data === true;
+  const { data: priv } = await sb.from("config_privada").select("pin_supervisor").eq("id", 1).maybeSingle();
+  const atual = (priv as { pin_supervisor?: string | null } | null)?.pin_supervisor ?? null;
+  return !atual || atual === pin;
 }
