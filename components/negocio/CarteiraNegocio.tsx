@@ -8,7 +8,7 @@ import { money } from "@/lib/precos";
 import { criarRecarga, type RecargaResult } from "@/actions/recarga";
 
 type Estab = { razao_social: string; saldo_carteira: number | null };
-type Mov = { tipo: string; valor: number; pedido_id: string | null; created_at: string };
+type Mov = { tipo: string; valor: number; pedido_id: string | null; created_at: string; descricao?: string | null };
 const dtMov = (s: string) => new Date(s).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 export default function CarteiraNegocio() {
@@ -64,7 +64,8 @@ export default function CarteiraNegocio() {
         <div className="card-h"><Icon name="money" /><h3>Como funciona</h3></div>
         <ul style={{ fontSize: 13, color: "var(--ink-2)", lineHeight: 1.8, paddingLeft: 18, margin: 0 }}>
           <li>Você abastece a carteira por <b>Pix</b> e cada entrega debita o frete na hora.</li>
-          <li>O entregador recebe <b>80%</b> do frete na conclusão; a plataforma fica com o restante (take rate).</li>
+          <li>O entregador recebe <b>80%</b> do frete na conclusão (nunca menos que o piso do entregador, a diferença sai no frete); a plataforma fica com o restante (take rate).</li>
+          <li>Em dia de chuva, a entrega tem <b>bônus chuva</b> somado ao frete e repassado 100% ao entregador. Ele aparece antes de você confirmar e em linha própria no extrato.</li>
           <li>Carteira pré-paga evita boleto a vencer e mantém a operação rodando sem fricção.</li>
         </ul>
         <button className="btn btn-primary" style={{ width: "auto", padding: "9px 18px", marginTop: 12 }} onClick={() => setModal(true)}>
@@ -85,7 +86,9 @@ export default function CarteiraNegocio() {
             // o 1º débito de um pedido é o frete; débito seguinte do mesmo pedido é a espera na coleta (0083)
             const espera = m.tipo === "debito" && !!m.pedido_id &&
               movs.slice(i + 1).some((o) => o.tipo === "debito" && o.pedido_id === m.pedido_id);
-            const rotulo = m.tipo === "reembolso" ? "Reembolso de disputa"
+            // 0087: a linha já vem com rótulo do banco ("Entrega", "Bônus chuva", "Estorno bônus chuva"...)
+            const rotulo = m.descricao ? m.descricao
+              : m.tipo === "reembolso" ? "Reembolso de disputa"
               : cred ? (m.pedido_id ? "Estorno de entrega" : "Recarga")
                 : espera ? "Espera na coleta" : "Frete de entrega";
             return (

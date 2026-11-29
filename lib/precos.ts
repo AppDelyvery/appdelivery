@@ -8,6 +8,7 @@ export type TabelaPreco = {
   baseCarro: number; perKmCarro: number; minCarro: number;
   baseVan: number; perKmVan: number; minVan: number;
   driverPct: number;
+  pisoEntregador: number;
   valorParadaExtra: number; valorEsperaBloco: number; esperaBlocoMin: number;
 };
 
@@ -16,6 +17,7 @@ export const PRICE: TabelaPreco = {
   baseCarro: 13.0, perKmCarro: 2.5, minCarro: 15.0,
   baseVan: 20.0, perKmVan: 3.0, minVan: 25.0,
   driverPct: 0.8,
+  pisoEntregador: 7.5,
   valorParadaExtra: 3.0, valorEsperaBloco: 4.0, esperaBlocoMin: 10,
 };
 
@@ -37,6 +39,7 @@ export type Preco = {
   extras: number;
   driver: number;
   taxa: number;
+  ajustePiso: number; // quanto a loja paga a mais pra o entregador chegar no piso (0 se não bateu)
 };
 
 export type Extras = { paradasExtras?: number; minutosEspera?: number };
@@ -62,13 +65,26 @@ export function priceCalc(veh: Veiculo, distKm: number, cfg: TabelaPreco = PRICE
     Math.ceil(espera / (cfg.esperaBlocoMin || 10)) * cfg.valorEsperaBloco
   ).toFixed(2);
   total = +(total + extrasTotal).toFixed(2);
+  // espelho de preco_por_config (0088): piso do entregador; a loja paga a diferença,
+  // a plataforma não muda. O bônus chuva entra por cima, no banco.
+  let driver = +(total * cfg.driverPct).toFixed(2);
+  const taxa = +(total * (1 - cfg.driverPct)).toFixed(2);
+  const piso = cfg.pisoEntregador ?? 0;
+  let ajustePiso = 0;
+  if (driver < piso) {
+    driver = piso;
+    const novo = +(driver + taxa).toFixed(2);
+    ajustePiso = +(novo - total).toFixed(2);
+    total = novo;
+  }
   return {
     base: f.base,
     dist,
     total,
     aplicouMin,
     extras: extrasTotal,
-    driver: +(total * cfg.driverPct).toFixed(2),
-    taxa: +(total * (1 - cfg.driverPct)).toFixed(2),
+    driver,
+    taxa,
+    ajustePiso,
   };
 }

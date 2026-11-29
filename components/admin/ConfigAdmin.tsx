@@ -6,12 +6,16 @@ import { Icon } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { msgPin } from "@/lib/config";
 import { promoverOperador } from "@/actions/operadores";
+import ClimaPainel from "./ClimaPainel";
 
 type Row = {
   base_moto: number; per_km_moto: number; min_moto: number;
   base_carro: number; per_km_carro: number; min_carro: number;
   base_van: number; per_km_van: number; min_van: number;
   take_rate: number;
+  piso_entregador: number;
+  bonus_chuva_leve: number;
+  bonus_chuva_forte: number;
   raio_m: number;
   protecao_teto: number;
   pin_supervisor: string | null;
@@ -127,6 +131,12 @@ export default function ConfigAdmin() {
             Entregador fica com {100 - Math.round(row.take_rate * 100)}%.
           </div>
         </div>
+        {moeda("Piso do entregador por corrida (R$)", "piso_entregador")}
+        <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: -6, marginBottom: 10 }}>
+          Se a parte do entregador ficar abaixo do piso, a loja paga a diferença; a plataforma não muda.
+        </div>
+        {moeda("Bônus chuva leve, a partir de 1 mm/h (R$)", "bonus_chuva_leve")}
+        {moeda("Bônus chuva forte, a partir de 5 mm/h (R$)", "bonus_chuva_forte")}
       </div>
 
       <div className="card">
@@ -187,6 +197,8 @@ export default function ConfigAdmin() {
       </div>
 
       </fieldset>
+      {/* chave do bônus chuva: RPC própria (admin_clima_modo), fora do formulário salvo */}
+      <ClimaPainel />
       {msg && <div style={{ fontSize: 12.5, fontWeight: 600, color: msg.includes("salvas") ? "var(--go-dark)" : "var(--warn)", marginBottom: 10 }}>{msg}</div>}
       {!soLeitura && (
         <>

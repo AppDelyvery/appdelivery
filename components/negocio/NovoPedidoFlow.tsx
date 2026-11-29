@@ -28,6 +28,7 @@ import { money, PRICE, priceCalc, faixaDoVeiculo, VEICULOS, type Veiculo } from 
 import { STEPS } from "@/lib/rota";
 import { fetchDirections } from "@/lib/mapbox";
 import { useEntrega, type NegocioView } from "./EntregaContext";
+import { useBonusChuva } from "@/lib/bonusChuva";
 
 const MOTIVO: Record<string, string> = {
   "supabase-nao-configurado": "Backend não configurado.",
@@ -237,6 +238,9 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   const distReal = rota?.distKm ?? distKm;
   const durReal = rota?.durMin ?? durMin;
   const pc = priceCalc(veh, distReal, PRICE, { paradasExtras, minutosEspera });
+  // bônus chuva (0087): 100% do entregador, a loja paga; trava no pedido ao confirmar
+  const bonusChuva = useBonusChuva(coleta?.lat, coleta?.lng);
+  const totalLoja = +(pc.total + bonusChuva).toFixed(2);
   const prontoBackend = hasSupabase();
   const podeEnviar = !prontoBackend || (!!coleta && !!entrega);
   const temDestino = !!coleta && !!entrega;
@@ -291,7 +295,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   }
 
   const vehNome = VEICULOS.find((v) => v.id === veh)?.nome ?? "";
-  const semSaldo = pleno && saldo != null && temDestino && saldo < pc.total;
+  const semSaldo = pleno && saldo != null && temDestino && saldo < totalLoja;
   const coletaDoNegocio = !!coleta && !!negocioEndereco && coleta.endereco === negocioEndereco.endereco;
   const prontoPreco = temDestino && !calculandoRota;
 
@@ -376,7 +380,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
             ) : calculandoRota ? (
               <p className="sub">Calculando a rota…</p>
             ) : (
-              <VeiculoLista modo="cel" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} />
+              <VeiculoLista modo="cel" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} bonus={bonusChuva} />
             )}
           </div>
           <div className="lj99-cab">Detalhes da entrega</div>
@@ -426,7 +430,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
           </div>
           <div className="lj99-pe so-cel">
             <button type="button" className="btn btn-primary lj99-cta" disabled={!prontoPreco} onClick={() => setPasso("confirmar")}>
-              Escolher {vehNome}{prontoPreco ? <> · <span className="nw">{money(pc.total)}</span></> : null}
+              Escolher {vehNome}{prontoPreco ? <> · <span className="nw">{money(totalLoja)}</span></> : null}
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => setPasso("destino")}>Voltar</button>
           </div>
@@ -446,12 +450,14 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
               <div className="ln"><span>Distância · {km1(distReal)} km × {money(faixaDoVeiculo(veh).perKm)}</span><b>{money(pc.dist)}</b></div>
               {pc.aplicouMin && <div className="ln"><span>Valor mínimo ({vehNome})</span><b>{money(faixaDoVeiculo(veh).min)}</b></div>}
               {pc.extras > 0 && <div className="ln"><span>Espera + paradas extras</span><b>{money(pc.extras)}</b></div>}
-              <div className="ln tot"><span>Valor da entrega</span><b>{money(pc.total)}</b></div>
+              {pc.ajustePiso > 0 && <div className="ln"><span>Piso do entregador</span><b>+{money(pc.ajustePiso)}</b></div>}
+              {bonusChuva > 0 && <div className="ln bonus-chuva"><span><Icon name="rain" /> Bônus chuva</span><b>+{money(bonusChuva)}</b></div>}
+              <div className="ln tot"><span>Valor da entrega</span><b>{money(totalLoja)}</b></div>
               <div className="ln"><span>Pagamento</span><b>Saldo da carteira</b></div>
               {pleno && saldo != null && (
-                <div className="ln"><span>Saldo depois</span><b className={semSaldo ? "neg" : ""}>{money(saldo - pc.total)}</b></div>
+                <div className="ln"><span>Saldo depois</span><b className={semSaldo ? "neg" : ""}>{money(saldo - totalLoja)}</b></div>
               )}
-              <div className="pe">Rota real Mapbox · o entregador recebe {money(pc.driver)} ({PRICE.driverPct * 100}%)</div>
+              <div className="pe">Rota real Mapbox · o entregador recebe {money(pc.driver + bonusChuva)} ({bonusChuva > 0 ? "inclui 100% do bônus chuva" : pc.ajustePiso > 0 ? "piso do entregador" : `${PRICE.driverPct * 100}%`})</div>
             </div>
           ) : (
             <p className="sub so-pc">{calculandoRota ? "Calculando a rota…" : "Escolha o local de entrega pra ver o veículo e o preço."}</p>
@@ -466,7 +472,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
           {semSaldo && (
             <div className="trust-banner lj99-alerta">
               <Icon name="alert" />
-              <div>Saldo insuficiente pra esta entrega ({money(pc.total)}). <Link href="/negocio/carteira" style={{ fontWeight: 800, color: "inherit" }}>Recarregue a carteira</Link> antes de solicitar.</div>
+              <div>Saldo insuficiente pra esta entrega ({money(totalLoja)}). <Link href="/negocio/carteira" style={{ fontWeight: 800, color: "inherit" }}>Recarregue a carteira</Link> antes de solicitar.</div>
             </div>
           )}
           {erro && (
@@ -480,7 +486,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
             <div>Quem recebe acompanha pelo link de rastreio e confirma com o código de entrega.</div>
           </div>
           <div className="lj99-pe">
-            <SlideConfirm label={prontoPreco ? `Confirmar · ${money(pc.total)}` : "Solicitar entrega"} icon="send" color="brand" busy={enviando} disabled={!podeEnviar || semSaldo} onConfirm={solicitar} />
+            <SlideConfirm label={prontoPreco ? `Confirmar · ${money(totalLoja)}` : "Solicitar entrega"} icon="send" color="brand" busy={enviando} disabled={!podeEnviar || semSaldo} onConfirm={solicitar} />
             <button type="button" className="btn btn-ghost so-cel" onClick={() => setPasso("veiculo")}>Voltar</button>
           </div>
         </section>
@@ -489,7 +495,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
       {/* desktop: veículos como cartões sobre o mapa (padrão B) */}
       {prontoPreco && (
         <div className="lj99-vstrip so-pc">
-          <VeiculoLista modo="pc" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} />
+          <VeiculoLista modo="pc" veh={veh} setVeh={setVeh} distKm={distReal} durMin={durReal} bonus={bonusChuva} />
         </div>
       )}
       <div className="lj99-aviso so-pc">
@@ -500,7 +506,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   );
 }
 
-function VeiculoLista({ modo, veh, setVeh, distKm, durMin }: { modo: "cel" | "pc"; veh: Veiculo; setVeh: (v: Veiculo) => void; distKm: number; durMin: number }) {
+function VeiculoLista({ modo, veh, setVeh, distKm, durMin, bonus = 0 }: { modo: "cel" | "pc"; veh: Veiculo; setVeh: (v: Veiculo) => void; distKm: number; durMin: number; bonus?: number }) {
   return (
     <>
       {VEICULOS.map((v) => {
@@ -513,7 +519,7 @@ function VeiculoLista({ modo, veh, setVeh, distKm, durMin }: { modo: "cel" | "pc
               <span className="n">{v.nome}</span>
               <span className="d">{modo === "pc" ? v.desc : `~${durMin} min de rota`}</span>
             </span>
-            <span className="p">{money(p.total)}</span>
+            <span className="p">{money(+(p.total + bonus).toFixed(2))}</span>
           </button>
         );
       })}
