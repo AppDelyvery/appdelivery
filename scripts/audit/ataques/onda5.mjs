@@ -352,6 +352,71 @@ try {
   ok("cron clima-chuva a cada 10 min", job.v === "*/10 * * * *", String(job.v ?? "sem job"));
   });
 
+  // ═════════════════════════ item 2b · a loja paga o que viu (bônus esperado) ═════════════════════════
+  await secao(async () => {
+  let r;
+  console.log("\n## Item 2b · bônus esperado: a loja paga o que viu (app e API)");
+  const temEsp = await temCol("pedidos", "bonus_chuva_esperado");
+  const reg = (await pg_("select id from clima_regioes where nome = 'Palmas-TO'")).v;
+  // chuva forte vigente (R$ 3,00); a loja tinha visto o leve (R$ 1,50)
+  await pg_("update clima_regioes set modo = 'ligado', chuva_estado = 'forte' where id = $1", [reg]);
+  const vig = Number((await pg_("select bonus_chuva_vigente($1, $2) v", [COL.lat, COL.lng])).v ?? NaN);
+  ok("fixture: bônus forte vigente (R$ 3,00)", vig === 3, String(vig));
+  const saldo = async () => Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s);
+  const nPed = async () => Number((await q1("select count(*) n from pedidos where estabelecimento_id = $1", [est.id])).n);
+  const insLoja = (esp) => como(est.profile_id, `insert into pedidos (estabelecimento_id, coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng,
+      vehicle_type, distancia_km, bonus_chuva_esperado) values ($1,'a',$2,$3,'b',-10.2,-48.34,'moto',2,$4) returning id`, [est.id, COL.lat, COL.lng, esp]);
+
+  let s0 = await saldo();
+  r = temEsp ? await insLoja(3) : { erro: "sem a coluna bonus_chuva_esperado" };
+  const pOk = r.v;
+  const bOk = pOk ? await q1("select bonus_chuva_valor b, bonus_chuva_esperado e, preco_total t from pedidos where id = $1", [pOk]) : {};
+  ok("app: esperado = vigente (R$ 3,00) → pedido criado com bônus R$ 3,00 e cobrado",
+    !!pOk && Number(bOk.b) === 3 && Number(bOk.e) === 3 && n2(s0 - await saldo()) === n2(bOk.t), r.erro ? curto(r.erro) : `bônus ${bOk.b} · debitou ${n2(s0 - await saldo())} de ${bOk.t}`);
+
+  s0 = await saldo(); let n0 = await nPed();
+  r = temEsp ? await insLoja(1.5) : { erro: "" };
+  ok("ATAQUE/regra: app viu R$ 1,50, vigente R$ 3,00 → aborta com 'bonus-mudou' e o valor novo",
+    r.v === undefined && /bonus-mudou:3\.00/.test(r.erro ?? ""), r.v ? `criou ${r.v}` : curto(r.erro));
+  ok("bonus-mudou: nenhum débito e nenhum pedido criado", n2(await saldo()) === n2(s0) && await nPed() === n0, `saldo ${s0}→${await saldo()} · pedidos ${n0}→${await nPed()}`);
+
+  // API: mesma regra pela RPC que a rota /api/v1/pedidos chama (anon + chave)
+  const chave = "appdly_live_teste_bonus_" + Date.now();
+  await c.query("insert into chaves_api (estabelecimento_id, key_hash, prefixo, nome) values ($1, hash_chave($2), 'appdly_live_tes', 'teste bonus')", [est.id, chave]);
+  const dados = { coleta_endereco: "a", coleta_lat: COL.lat, coleta_lng: COL.lng, entrega_endereco: "b", entrega_lat: -10.2, entrega_lng: -48.34,
+    vehicle_type: "moto", distancia_km: 2, duracao_min: 8 };
+  s0 = await saldo();
+  r = await como(null, "select criar_pedido_via_api($1, $2::jsonb) r", [chave, JSON.stringify(dados)]);
+  ok("API sem bonus_chuva_esperado → cria (vale o vigente, R$ 3,00) e cobra",
+    !!r.v?.pedido_id && Number(r.v.bonus_chuva) === 3 && n2(s0 - await saldo()) === n2(r.v.preco_total), r.erro ? curto(r.erro) : JSON.stringify(r.v).slice(0, 90));
+  r = await como(null, "select criar_pedido_via_api($1, $2::jsonb) r", [chave, JSON.stringify({ ...dados, bonus_chuva_esperado: 3 })]);
+  ok("API com bonus_chuva_esperado = vigente → cria", !!r.v?.pedido_id && Number(r.v.bonus_chuva) === 3, r.erro ? curto(r.erro) : "");
+  s0 = await saldo(); n0 = await nPed();
+  r = await como(null, "select criar_pedido_via_api($1, $2::jsonb) r", [chave, JSON.stringify({ ...dados, bonus_chuva_esperado: 1.5 })]);
+  ok("API com bonus_chuva_esperado diferente → recusa com 'bonus-mudou' (rota devolve 409)",
+    r.v === undefined && /bonus-mudou:3\.00/.test(r.erro ?? ""), r.v ? `criou ${JSON.stringify(r.v).slice(0, 60)}` : curto(r.erro));
+  ok("API recusada: nenhum débito e nenhum pedido criado", n2(await saldo()) === n2(s0) && await nPed() === n0, `saldo ${s0}→${await saldo()} · pedidos ${n0}→${await nPed()}`);
+
+  // margem do financeiro: o bônus (repasse 100%) sai do denominador
+  r = await como(adm, "select composicao_financeira() r");
+  const cf = r.v ?? {};
+  const agg = await q1(`select coalesce(sum(preco_plataforma),0) take, coalesce(sum(preco_total),0) fretes, coalesce(sum(bonus_chuva_valor),0) bonus
+      from pedidos where status = 'entregue'`);
+  const taxa = Number(cf.taxa_recargas ?? 0);
+  const esperado = Math.round((Number(agg.take) - taxa) / (Number(agg.fretes) - Number(agg.bonus)) * 1000) / 10;
+  const antigo = Math.round((Number(agg.take) - taxa) / Number(agg.fretes) * 1000) / 10;
+  ok("fixture: há bônus chuva em pedido entregue (item 2)", Number(agg.bonus) > 0, String(agg.bonus));
+  ok("margem = (take − taxas) / (fretes − bônus chuva)", Number(cf.margem_pct) === esperado && Number(cf.bonus_chuva_repassado) === n2(agg.bonus),
+    r.erro ? curto(r.erro) : `margem ${cf.margem_pct} · esperado ${esperado} · com bônus no denominador seria ${antigo} · repassado ${cf.bonus_chuva_repassado}`);
+
+  // SECURITY DEFINER com search_path fixo
+  const sp = (await c.query(`select proname, coalesce(array_to_string(proconfig, ','), '') cfg from pg_proc
+      where proname in ('cobrar_pedido', 'estornar_pedido') and pronamespace = 'public'::regnamespace`)).rows;
+  ok("cobrar_pedido e estornar_pedido (SECURITY DEFINER) com search_path = public",
+    sp.length === 2 && sp.every((x) => /search_path=public/.test(x.cfg)), sp.map((x) => `${x.proname}:${x.cfg || "sem"}`).join(" · "));
+  await pg_("update clima_regioes set modo = 'auto', chuva_estado = 'seco' where id = $1", [reg]);
+  });
+
   // ═════════════════════════ item 3 · piso do entregador (0088) ═════════════════════════
   await secao(async () => {
   console.log("\n## Item 3 · piso do entregador R$ 7,50 (a loja paga a diferença)");

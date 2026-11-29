@@ -125,7 +125,8 @@ export default function IntegracaoNegocio() {
         </div>
         <pre style={{ background: "var(--ink)", color: "#e8ecf5", borderRadius: 11, padding: 14, fontSize: 11.5, overflowX: "auto", lineHeight: 1.5 }}>{curl}</pre>
         <p className="hint" style={{ textAlign: "left" }}>
-          <b>Cotação</b> (preço antes de criar): <code>POST /api/v1/cotacao</code> com {"{ coleta_lat, coleta_lng, entrega_lat, entrega_lng }"} → devolve o preço das 3 categorias.<br />
+          <b>Cotação</b> (preço antes de criar): <code>POST /api/v1/cotacao</code> com {"{ coleta_lat, coleta_lng, entrega_lat, entrega_lng }"} → devolve o preço das 3 categorias e o <code>bonus_chuva</code> vigente (já somado no total).<br />
+          <b>Bônus chuva</b>: mande <code>"bonus_chuva_esperado"</code> (o valor que a cotação devolveu) no POST de pedidos pra garantir que paga o que viu. Se o bônus tiver mudado, a resposta é <b>409</b> com o <code>bonus_chuva</code> atual e nada é criado nem cobrado. Sem o campo, vale o bônus do momento da criação (vem na resposta).<br />
           <b>Status</b>: <code>GET /api/v1/pedidos/{"{id}"}</code> com a mesma chave.
         </p>
       </div>

@@ -23,17 +23,24 @@ export type NovoPedidoInput = {
   retornar?: boolean;
   paradasExtras?: number;
   minutosEspera?: number;
+  // bônus chuva que a loja VIU na tela (useBonusChuva). Obrigatório: a loja paga o que viu (0087).
+  bonusChuvaEsperado: number;
 };
 
 export type CriarPedidoResult =
   | { ok: true; pedidoId: string; trackingToken: string }
-  | { ok: false; motivo: string };
+  | { ok: false; motivo: string; bonusAtual?: number };
 
 // Cria o pedido do lojista logado: calcula preço, grava em `pedidos` (status 'buscando')
 // e relê a row (λ.prova-na-fonte). O matching/oferta vem depois.
 export async function criarPedido(input: NovoPedidoInput): Promise<CriarPedidoResult> {
   const sb = await getServerSupabase();
   if (!sb) return { ok: false, motivo: "supabase-nao-configurado" };
+
+  // sem o bônus visto na tela não há como garantir "a loja paga o que viu": pedido inválido
+  const bonusEsperado = input.bonusChuvaEsperado;
+  if (typeof bonusEsperado !== "number" || !Number.isFinite(bonusEsperado) || bonusEsperado < 0)
+    return { ok: false, motivo: "bonus-esperado-ausente" };
 
   const { data: auth } = await sb.auth.getUser();
   const user = auth.user;
@@ -89,12 +96,16 @@ export async function criarPedido(input: NovoPedidoInput): Promise<CriarPedidoRe
       preco_entregador: pc.driver,
       preco_plataforma: pc.taxa,
       retornar: input.retornar ?? false,
+      bonus_chuva_esperado: Math.round(bonusEsperado * 100) / 100,
       status: "buscando",
     })
     .select("id, tracking_token")
     .single();
   if (eIns || !novo) {
     const m = eIns?.message ?? "";
+    // o banco recalcula o bônus no INSERT; se mudou desde a tela, aborta sem cobrar e devolve o novo
+    const mudou = m.match(/bonus-mudou:(\d+(?:\.\d+)?)/);
+    if (mudou) return { ok: false, motivo: "bonus-mudou", bonusAtual: Number(mudou[1]) };
     return { ok: false, motivo: m.includes("saldo-insuficiente") ? "saldo-insuficiente" : m || "falha-ao-criar" };
   }
 

@@ -258,13 +258,17 @@ grant execute on function public.admin_clima_status() to authenticated;
 
 -- ───────────── pedido ─────────────
 alter table public.pedidos add column if not exists bonus_chuva_valor numeric(10,2) not null default 0;
-grant select (bonus_chuva_valor) on public.pedidos to authenticated;
+-- o bônus que a loja VIU na tela ao confirmar. Regra: a loja paga o que viu. Se o vigente no INSERT
+-- for outro (ex.: chuva passou de leve pra forte no meio), o guard aborta com 'bonus-mudou:<novo>'
+-- e nada é cobrado. O app sempre manda; na API é opcional (sem ele vale o vigente, a cotação já informa).
+alter table public.pedidos add column if not exists bonus_chuva_esperado numeric(10,2);
+grant select (bonus_chuva_valor, bonus_chuva_esperado) on public.pedidos to authenticated;
 
 -- guard: corpo de produção (0072/0084) + bônus travado no INSERT, fora do 80/20
 create or replace function public.guard_pedido_status()
  returns trigger language plpgsql set search_path to 'public'
 as $function$
-declare v_preco jsonb; v_reta numeric; v_ativo boolean;
+declare v_preco jsonb; v_reta numeric; v_ativo boolean; v_bonus numeric;
 begin
   if tg_op = 'INSERT' then
     select ativo into v_ativo from estabelecimentos where id = new.estabelecimento_id;
@@ -296,7 +300,13 @@ begin
     v_preco := preco_por_config(coalesce(new.vehicle_type, 'moto'), new.distancia_km,
                                 new.paradas_extras, new.minutos_espera);
     -- bônus chuva: vale o do momento da confirmação, no ponto de coleta. 100% entregador, a loja paga.
-    new.bonus_chuva_valor := coalesce(bonus_chuva_vigente(new.coleta_lat, new.coleta_lng), 0);
+    v_bonus := round(coalesce(bonus_chuva_vigente(new.coleta_lat, new.coleta_lng), 0)::numeric, 2);
+    -- a loja paga o que viu: esperado informado e diferente do vigente = aborta (nenhum débito sai)
+    if new.bonus_chuva_esperado is not null and round(new.bonus_chuva_esperado, 2) <> v_bonus then
+      raise exception 'bonus-mudou:%', to_char(v_bonus, 'FM999990.00')
+        using detail = 'o bonus chuva mudou para R$ ' || to_char(v_bonus, 'FM999990.00') || '; confirme de novo';
+    end if;
+    new.bonus_chuva_valor := v_bonus;
     new.preco_total      := (v_preco->>'total')::numeric + new.bonus_chuva_valor;
     new.preco_entregador := (v_preco->>'entregador')::numeric + new.bonus_chuva_valor;
     new.preco_plataforma := (v_preco->>'plataforma')::numeric;
@@ -332,7 +342,7 @@ begin
   v_cols := case tg_table_name
     when 'pedidos' then array['preco_total','preco_entregador','preco_plataforma','espera_extra_min','espera_extra_valor',
                               'valor_declarado','minutos_espera','paradas_extras','distancia_km','vehicle_type','estabelecimento_id',
-                              'bonus_chuva_valor']
+                              'bonus_chuva_valor','bonus_chuva_esperado']
     when 'estabelecimentos' then array['saldo_carteira','asaas_customer_id']
     when 'entregadores' then array['saldo','asaas_subconta_id']
     else array[]::text[] end;
@@ -360,7 +370,7 @@ alter table public.carteira_transacoes add column if not exists descricao text;
 
 -- débito: frete e bônus em linhas separadas (mesmo total, mesmo saldo checado)
 create or replace function public.cobrar_pedido()
- returns trigger language plpgsql security definer
+ returns trigger language plpgsql security definer set search_path = public
 as $function$
 declare v_saldo numeric; v_ativa boolean; v_bonus numeric;
 begin
@@ -384,7 +394,7 @@ end; $function$;
 
 -- estorno: mesmo cálculo da 0058; a parte do bônus volta numa linha própria
 create or replace function public.estornar_pedido()
- returns trigger language plpgsql security definer
+ returns trigger language plpgsql security definer set search_path = public
 as $function$
 declare v_ativa boolean; v_liq numeric; v_por text; v_fee numeric := 0; v_taxa numeric; v_bonus numeric; v_volta numeric;
 begin
@@ -603,7 +613,7 @@ begin
     entrega_endereco, entrega_lat, entrega_lng,
     cliente_final_nome, cliente_final_telefone, descricao, valor_declarado,
     vehicle_type, distancia_km, duracao_min, paradas_extras, minutos_espera,
-    preco_total, preco_entregador, preco_plataforma, status
+    preco_total, preco_entregador, preco_plataforma, bonus_chuva_esperado, status
   ) values (
     v_est,
     p_dados->>'coleta_endereco', (p_dados->>'coleta_lat')::float8, (p_dados->>'coleta_lng')::float8,
@@ -612,6 +622,7 @@ begin
     nullif(p_dados->>'valor_declarado','')::numeric,
     v_veh, v_dist, nullif(p_dados->>'duracao_min','')::int, v_paradas, v_espera,
     (v_preco->>'total')::numeric, (v_preco->>'entregador')::numeric, (v_preco->>'plataforma')::numeric,
+    nullif(p_dados->>'bonus_chuva_esperado', '')::numeric, -- opcional: diferente do vigente = 'bonus-mudou' (409)
     'buscando'
   ) returning id, tracking_token, preco_total, bonus_chuva_valor into v_id, v_tok, v_total, v_bonus;
 
@@ -619,3 +630,47 @@ begin
     'preco_total', v_total, 'bonus_chuva', v_bonus, 'vehicle_type', v_veh);
 end;
 $function$;
+
+-- ───────────── margem do financeiro (corpo da 0053) ─────────────
+-- o bônus chuva é repasse 100% (loja → entregador): sai do denominador da margem, senão a chuva
+-- "derruba" a margem sem a plataforma ter ganho ou perdido nada. fretes_entregues segue o bruto movimentado.
+create or replace function public.composicao_financeira() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_passivo_loja numeric; v_passivo_ent numeric; v_take numeric; v_fretes numeric; v_bonus numeric; v_n_entregue int;
+  v_n_recargas int; v_recargas_total numeric; v_n_saques int; v_saques_total numeric; v_saques_proc numeric;
+  v_taxa_recarga numeric; v_taxa_rec_total numeric; v_base_margem numeric;
+begin
+  if not is_admin() then return null; end if;
+  select coalesce(taxa_recarga_asaas, 1.99) into v_taxa_recarga from config where id = 1;
+
+  select coalesce(sum(saldo_carteira), 0) into v_passivo_loja from estabelecimentos;
+  select coalesce(sum(saldo), 0)          into v_passivo_ent  from entregadores;
+  select coalesce(sum(preco_plataforma), 0), coalesce(sum(preco_total), 0), coalesce(sum(bonus_chuva_valor), 0), count(*)
+    into v_take, v_fretes, v_bonus, v_n_entregue from pedidos where status = 'entregue';
+  select count(*), coalesce(sum(valor), 0) into v_n_recargas, v_recargas_total from recargas where status = 'pago';
+  select count(*), coalesce(sum(valor), 0) into v_n_saques, v_saques_total from saques;
+  select coalesce(sum(valor), 0) into v_saques_proc from saques where status = 'processando';
+  v_taxa_rec_total := v_n_recargas * v_taxa_recarga;
+  v_base_margem := v_fretes - v_bonus;                                                        -- frete sem o repasse
+
+  return jsonb_build_object(
+    'passivo_lojistas',     v_passivo_loja,
+    'passivo_entregadores', v_passivo_ent,
+    'caixa_liquido',        round((v_take - v_taxa_rec_total)::numeric, 2),
+    'total_em_conta',       round((v_passivo_loja + v_passivo_ent + (v_take - v_taxa_rec_total))::numeric, 2),
+    'take_bruto',           round(v_take::numeric, 2),
+    'taxa_recargas',        round(v_taxa_rec_total::numeric, 2),
+    'margem_pct',           case when v_base_margem > 0 then round(((v_take - v_taxa_rec_total) / v_base_margem * 100)::numeric, 1) else 0 end,
+    'fretes_entregues',     round(v_fretes::numeric, 2),
+    'bonus_chuva_repassado', round(v_bonus::numeric, 2),
+    'n_entregues',          v_n_entregue,
+    'recargas_total',       round(v_recargas_total::numeric, 2),
+    'n_recargas',           v_n_recargas,
+    'saques_total',         round(v_saques_total::numeric, 2),
+    'n_saques',             v_n_saques,
+    'saques_processando',   round(v_saques_proc::numeric, 2),
+    'taxa_recarga_unit',    v_taxa_recarga
+  );
+end; $$;
+grant execute on function public.composicao_financeira() to authenticated;

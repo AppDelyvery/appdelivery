@@ -9,7 +9,10 @@ import { geoDist } from "@/lib/rota";
 // Header:  Authorization: Bearer appdly_live_xxx   (ou X-Api-Key: appdly_live_xxx)
 // Body JSON: { coleta_endereco, coleta_lat, coleta_lng, entrega_endereco,
 //   entrega_lat, entrega_lng, vehicle_type?, descricao?, valor_declarado?,
-//   cliente_final_nome?, cliente_final_telefone? }
+//   cliente_final_nome?, cliente_final_telefone?, bonus_chuva_esperado? }
+// bonus_chuva_esperado (opcional, R$): o bônus chuva que o seu sistema mostrou (vem da cotação).
+//   Se vier e o bônus vigente for outro, 409 sem criar nem cobrar (a resposta traz o bônus atual).
+//   Se não vier, vale o bônus vigente no momento da criação (já informado na cotação e na resposta).
 
 function lerChave(req: Request): string | null {
   const auth = req.headers.get("authorization");
@@ -37,6 +40,13 @@ export async function POST(req: Request) {
   const obrig = ["coleta_endereco", "coleta_lat", "coleta_lng", "entrega_endereco", "entrega_lat", "entrega_lng"];
   for (const k of obrig) {
     if (body[k] === undefined || body[k] === null || body[k] === "") return erro(400, `Campo obrigatório ausente: ${k}.`);
+  }
+
+  let bonusEsperado: number | null = null;
+  if (body.bonus_chuva_esperado !== undefined && body.bonus_chuva_esperado !== null) {
+    const b = num(body.bonus_chuva_esperado);
+    if (!Number.isFinite(b) || b < 0 || b > 1000) return erro(400, "bonus_chuva_esperado inválido (número em R$, ex.: 1.5).");
+    bonusEsperado = Math.round(b * 100) / 100;
   }
 
   const cLng = num(body.coleta_lng), cLat = num(body.coleta_lat);
@@ -71,6 +81,7 @@ export async function POST(req: Request) {
     cliente_final_telefone: body.cliente_final_telefone ?? null,
     retornar: body.retornar === true,
     distancia_km, duracao_min,
+    ...(bonusEsperado !== null ? { bonus_chuva_esperado: bonusEsperado } : {}),
   };
 
   const { data, error } = await sb.rpc("criar_pedido_via_api", { p_key: chave, p_dados: dados });
@@ -80,6 +91,12 @@ export async function POST(req: Request) {
     if (m.includes("suspenso")) return erro(403, "Estabelecimento suspenso.");
     if (m.includes("grandes")) return erro(413, "Dados grandes demais.");
     if (m.includes("limite")) return erro(429, "Muitas requisições. Aguarde 1 minuto.");
+    const mudou = m.match(/bonus-mudou:(\d+(?:\.\d+)?)/);
+    if (mudou) {
+      const atual = Number(mudou[1]);
+      return Response.json({ ok: false, erro: `O bônus chuva mudou para R$ ${atual.toFixed(2)}. Cote de novo e confirme.`,
+        codigo: "bonus-mudou", bonus_chuva: atual }, { status: 409 });
+    }
     console.error("[api/v1]", error.code, error.message);
     return erro(500, "Erro interno. Tente de novo em instantes.");
   }

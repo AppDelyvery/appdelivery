@@ -37,6 +37,7 @@ const MOTIVO: Record<string, string> = {
   "nao-confirmado-na-fonte": "O pedido não confirmou no banco. Tente de novo.",
   "saldo-insuficiente": "Saldo insuficiente na carteira. Recarregue para criar a entrega.",
   "negocio-suspenso": "Sua conta está suspensa. Fale com o suporte.",
+  "bonus-esperado-ausente": "Não deu pra conferir o bônus chuva. Recarregue a tela e confirme de novo.",
   "fora-da-area": "Endereço fora da área de cobertura (Palmas e região). Confira a coleta e a entrega.",
 };
 const traduzMotivo = (m: string) => MOTIVO[m] ?? `Falha ao criar o pedido (${m}).`;
@@ -239,7 +240,7 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   const durReal = rota?.durMin ?? durMin;
   const pc = priceCalc(veh, distReal, PRICE, { paradasExtras, minutosEspera });
   // bônus chuva (0087): 100% do entregador, a loja paga; trava no pedido ao confirmar
-  const bonusChuva = useBonusChuva(coleta?.lat, coleta?.lng);
+  const [bonusChuva, setBonusChuva] = useBonusChuva(coleta?.lat, coleta?.lng);
   const totalLoja = +(pc.total + bonusChuva).toFixed(2);
   const prontoBackend = hasSupabase();
   const podeEnviar = !prontoBackend || (!!coleta && !!entrega);
@@ -278,8 +279,16 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
         retornar,
         paradasExtras,
         minutosEspera,
+        bonusChuvaEsperado: bonusChuva, // a loja paga o que viu (0087)
       });
       if (!r.ok) {
+        if (r.motivo === "bonus-mudou" && typeof r.bonusAtual === "number") {
+          setBonusChuva(r.bonusAtual); // o resumo passa a mostrar o valor novo; nada foi cobrado
+          setErro(r.bonusAtual > 0
+            ? `O bônus chuva mudou para ${money(r.bonusAtual)}, confirme de novo.`
+            : "O bônus chuva acabou (agora é R$ 0,00), confirme de novo.");
+          return false;
+        }
         setErro(traduzMotivo(r.motivo));
         return false;
       }

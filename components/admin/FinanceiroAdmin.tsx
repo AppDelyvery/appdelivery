@@ -99,7 +99,7 @@ export default function FinanceiroAdmin() {
         <Kpi cor={COR.plat} valor={money(comp?.caixa_liquido ?? 0)} label="Caixa líquido (da plataforma)" forte />
         <Kpi valor={money(comp?.take_bruto ?? 0)} label="Take bruto (20%)" />
         <Kpi cor={COR.amber} valor={"− " + money(comp?.taxa_recargas ?? 0)} label={`Taxas Asaas (${comp?.n_recargas ?? 0} recargas)`} />
-        <Kpi valor={(comp?.margem_pct ?? 0).toFixed(1) + "%"} label="Margem efetiva no frete" />
+        <Kpi valor={(comp?.margem_pct ?? 0).toFixed(1) + "%"} label="Margem efetiva no frete (sem o bônus chuva, que é repasse)" />
       </div>
 
       {/* ───────── Margem: take − taxas = líquido ───────── */}
