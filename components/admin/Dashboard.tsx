@@ -6,6 +6,7 @@ import { Icon, type IconName } from "../Icons";
 import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money } from "@/lib/precos";
 import ClimaPainel from "./ClimaPainel";
+import VigiaAlerta from "./VigiaAlerta";
 
 type Pedido = {
   id: string;
@@ -112,6 +113,8 @@ export default function Dashboard() {
 
       {/* bônus chuva ligado / fonte de clima fora (0087) */}
       <ClimaPainel compacto />
+      {/* alertas do vigia (0089) */}
+      <VigiaAlerta />
 
       {/* KPIs — hierarquia por acento */}
       <div className="kpis">

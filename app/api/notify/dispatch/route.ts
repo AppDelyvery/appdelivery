@@ -17,7 +17,11 @@ export async function POST(req: Request) {
   const sb = await getServerSupabase();
   if (!sb) return Response.json({ ok: true }); // sem backend → no-op
 
-  const { data } = await sb.rpc("subs_do_evento", { p_secret: secret, p_tipo: tipo, p_id: id });
+  // alerta do vigia (0089) vai pros admins; o resto segue o roteamento de sempre
+  const { data } =
+    tipo === "vigia"
+      ? await sb.rpc("subs_do_alerta_vigia", { p_secret: secret, p_id: id })
+      : await sb.rpc("subs_do_evento", { p_secret: secret, p_tipo: tipo, p_id: id });
   const rows = (data as Row[] | null) ?? [];
 
   const res = await Promise.all(
