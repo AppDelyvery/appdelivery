@@ -50,6 +50,7 @@ async function caso(nome, como, sql, espera, minRows = 1) {
 
 try {
   await c.query("begin");
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   let segredoAntigo = null;
   if (comMigration) {
     segredoAntigo = (await one("select push_dispatch_secret s from config where id = 1")).s;
@@ -75,7 +76,7 @@ try {
     `select * from subs_do_evento('${segredoNovo}', 'status', '${pedidoComPush}')`, "ok");
 
   console.log("\n## R3 · funções de sistema");
-  await caso("lojista confirma recarga forjada", "lojista", "select confirmar_recarga('forjado')", "bloqueia");
+  await caso("lojista confirma recarga forjada", "lojista", "select confirmar_recarga('forjado', 100, 'x')", "bloqueia");
   await caso("entregador finaliza saque como 'falhou'", "entregador",
     "select finalizar_saque(gen_random_uuid(), 'falhou', null)", "bloqueia");
   await caso("anon reserva saque", "anon", "select reservar_saque(50, 'x')", "bloqueia");

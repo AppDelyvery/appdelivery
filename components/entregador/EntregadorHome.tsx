@@ -116,6 +116,8 @@ export default function EntregadorHome() {
     } else if (r === "expirada") setMsg("Essa oferta expirou.");
     else if (r === "indisponivel") setMsg("Outro entregador pegou primeiro.");
     else if (r === "nao-aprovado") setMsg("Seu cadastro ainda não foi aprovado.");
+    else if (r === "ocupado") setMsg("Finalize a corrida atual antes de aceitar outra.");
+    else if (r === "veiculo-incompativel") setMsg("Essa corrida é para outro tipo de veículo.");
     else setMsg("Não foi possível aceitar agora.");
   };
 

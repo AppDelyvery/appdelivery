@@ -60,7 +60,9 @@ export async function solicitarSaque(valor: number, chavePix: string): Promise<S
     ? await transferirParaWallet({ walletId, valor: liquido, descricao: "Saque APPDELYVERY" })
     : await transferirPix({ chavePix: chave, valor: liquido, descricao: "Saque APPDELYVERY" });
   if (tr.id) {
-    await admin.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: "pago", p_transfer_id: tr.id });
+    // 0078: transferência criada ≠ paga. Guarda o id e espera o TRANSFER_DONE do webhook
+    // (transferência interna que já volta DONE é marcada na hora).
+    await admin.rpc("finalizar_saque", { p_saque_id: ridStr, p_status: tr.status === "DONE" ? "pago" : "enviado", p_transfer_id: tr.id });
     return { ok: true, taxa, liquido };
   }
   // falhou -> estorna o valor CHEIO de volta ao saldo

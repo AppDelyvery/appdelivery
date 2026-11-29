@@ -32,12 +32,19 @@ export async function criarRecarga(valor: number): Promise<RecargaResult> {
   const admin = getAdminSupabase();
   if (!admin) return { naoConfigurado: true };
 
-  const cob = await criarCobrancaPix({ valor, descricao: "Recarga de carteira APPDELYVERY", externalRef: estId });
-  if (!cob.configurado) return { naoConfigurado: true };
-  if (cob.erro || !cob.id) return { erro: cob.erro ?? "Falha ao gerar o Pix." };
+  // 0078: grava a recarga ANTES e manda o id dela como externalReference. O webhook só credita
+  // se o pagamento (relido no Asaas) apontar para esta recarga e tiver o mesmo valor.
+  const { data: rec, error } = await admin.from("recargas").insert({ estabelecimento_id: estId, valor }).select("id").single();
+  if (error || !rec?.id) return { erro: "Não consegui registrar a recarga." };
 
-  const { error } = await admin.from("recargas").insert({ estabelecimento_id: estId, valor, asaas_payment_id: cob.id });
-  if (error) return { erro: "Não consegui registrar a recarga." };
+  const cob = await criarCobrancaPix({ valor, descricao: "Recarga de carteira APPDELYVERY", externalRef: rec.id });
+  if (!cob.configurado || cob.erro || !cob.id) {
+    await admin.from("recargas").delete().eq("id", rec.id).eq("status", "pendente").is("asaas_payment_id", null);
+    if (!cob.configurado) return { naoConfigurado: true };
+    return { erro: cob.erro ?? "Falha ao gerar o Pix." };
+  }
+  const { error: e2 } = await admin.from("recargas").update({ asaas_payment_id: cob.id }).eq("id", rec.id);
+  if (e2) return { erro: "Não consegui registrar a recarga." };
 
   return { ok: true, pixCopiaCola: cob.pixCopiaCola, qrBase64: cob.qrBase64 };
 }

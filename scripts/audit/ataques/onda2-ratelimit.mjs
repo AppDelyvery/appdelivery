@@ -21,6 +21,7 @@ async function rajada(sql, params, n) {
 }
 try {
   await c.query("begin");
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   if (process.argv.includes("--com-migration")) {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0077_onda2_rate_limit.sql", import.meta.url), "utf8"));
     console.log("# 0077 aplicada DENTRO da transação\n");

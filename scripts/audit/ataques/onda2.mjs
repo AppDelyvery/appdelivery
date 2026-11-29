@@ -36,6 +36,7 @@ async function caso(nome, como, sql, espera) {
 
 try {
   await c.query("begin");
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   if (comMigration) {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0073_onda2_comprovantes_privados.sql", import.meta.url), "utf8"));
     console.log("# 0073 aplicada DENTRO da transação (vai ser desfeita)\n");

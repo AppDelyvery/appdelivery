@@ -18,5 +18,12 @@ export async function promoverOperador(email: string, ativar: boolean, pin: stri
   const { data, error } = await sb.rpc("definir_operador", { p_email: email, p_ativar: ativar });
   if (error) return { ok: false, motivo: error.message };
   if (data === "ok") return { ok: true };
-  return { ok: false, motivo: data === "usuario-nao-encontrado" ? "Usuário não encontrado (ele precisa ter conta)." : data === "so-admin" ? "Só admin." : String(data) };
+  const MSG: Record<string, string> = {
+    "usuario-nao-encontrado": "Usuário não encontrado (ele precisa ter conta).",
+    "so-admin": "Só admin.",
+    "sem-perfil": "Essa conta ainda não tem perfil.",
+    "papel-incompativel": "Só uma conta de negócio pode virar operador.",
+    "nao-e-operador": "Essa conta não é operador.",
+  };
+  return { ok: false, motivo: MSG[String(data)] ?? String(data) };
 }

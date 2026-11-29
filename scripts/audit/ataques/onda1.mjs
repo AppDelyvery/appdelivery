@@ -45,6 +45,7 @@ async function caso(nome, como, sql, espera) {
 
 try {
   await c.query("begin");
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   if (comMigration) {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0072_onda1_blindagem.sql", import.meta.url), "utf8"));
     console.log("# 0072 aplicada DENTRO da transação (vai ser desfeita)\n");
@@ -61,6 +62,9 @@ try {
   ids.admin = (await one("select id from profiles where role = 'admin' limit 1")).id;
   await c.query("update estabelecimentos set saldo_carteira = 1000 where id = $1", [est.id]);
   await c.query("update entregadores set status = 'aprovado', asaas_subconta_id = null where id = $1", [ent.id]);
+  // a montagem põe 3 pedidos ativos no mesmo entregador (testa permissão, não concorrência): o índice
+  // 1-ativo-por-entregador da 0078 sai só nesta transação (ROLLBACK); a onda3 prova o índice.
+  await c.query("drop index if exists pedidos_um_ativo_por_entregador");
   const novoPedido = (status) => one(`insert into pedidos (estabelecimento_id, entregador_id, coleta_endereco,
       coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km, status, codigo_entrega)
     values ($1, $2, 'A', -10.18, -48.33, 'B', -10.20, -48.35, 'moto', 3, $3, '4321')

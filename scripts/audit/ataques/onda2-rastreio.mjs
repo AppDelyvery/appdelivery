@@ -10,6 +10,7 @@ let falhas = 0;
 const ok = (n, cond, d = "") => { if (!cond) falhas++; console.log(`${cond ? "PASSA" : "FALHA"} · ${n}${d ? " → " + d : ""}`); };
 try {
   await c.query("begin");
+  if (process.env.PRE_MIG) await c.query(readFileSync(process.env.PRE_MIG, "utf8")); // roda a suíte sobre uma migration futura
   if (process.argv.includes("--com-migration")) {
     await c.query(readFileSync(new URL("../../../supabase/migrations/0074_onda2_rastreio_minimo.sql", import.meta.url), "utf8"));
     console.log("# 0074 aplicada DENTRO da transação\n");

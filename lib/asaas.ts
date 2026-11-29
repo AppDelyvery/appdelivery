@@ -8,7 +8,7 @@ const headers = () => ({ access_token: ASAAS_API_KEY, "Content-Type": "applicati
 const hoje = () => new Date().toISOString().slice(0, 10);
 
 export type CobrancaPix = { configurado: boolean; id?: string; pixCopiaCola?: string; qrBase64?: string; erro?: string };
-export type Transferencia = { configurado: boolean; id?: string; erro?: string };
+export type Transferencia = { configurado: boolean; id?: string; status?: string; erro?: string };
 
 // Cobrança Pix avulsa (recarga de carteira do lojista).
 export async function criarCobrancaPix(opts: { valor: number; descricao: string; externalRef: string }): Promise<CobrancaPix> {
@@ -38,7 +38,7 @@ export async function transferirPix(opts: { chavePix: string; valor: number; des
       body: JSON.stringify({ value: opts.valor, pixAddressKey: opts.chavePix, description: opts.descricao }),
     });
     const t = await r.json();
-    return t?.id ? { configurado: true, id: t.id } : { configurado: true, erro: t?.errors?.[0]?.description ?? "Falha na transferência." };
+    return t?.id ? { configurado: true, id: t.id, status: t.status } : { configurado: true, erro: t?.errors?.[0]?.description ?? "Falha na transferência." };
   } catch (e) {
     return { configurado: true, erro: e instanceof Error ? e.message : "Erro de rede com o Asaas." };
   }
@@ -55,13 +55,30 @@ export async function transferirParaWallet(opts: { walletId: string; valor: numb
       body: JSON.stringify({ value: opts.valor, walletId: opts.walletId, description: opts.descricao }),
     });
     const t = await r.json();
-    return t?.id ? { configurado: true, id: t.id } : { configurado: true, erro: t?.errors?.[0]?.description ?? "Falha na transferência interna." };
+    return t?.id ? { configurado: true, id: t.id, status: t.status } : { configurado: true, erro: t?.errors?.[0]?.description ?? "Falha na transferência interna." };
   } catch (e) {
     return { configurado: true, erro: e instanceof Error ? e.message : "Erro de rede com o Asaas." };
   }
 }
 
-export type SubcontaResult = { configurado: boolean; walletId?: string; apiKey?: string; erro?: string };
+// Leitura na fonte (webhook não é prova): o que o Asaas diz sobre o pagamento / a transferência.
+export type PagamentoAsaas = { id: string; status: string; value: number; externalReference: string | null };
+export async function buscarPagamento(id: string): Promise<PagamentoAsaas | null> {
+  if (!hasAsaas()) return null;
+  const r = await fetch(`${BASE}/payments/${encodeURIComponent(id)}`, { headers: headers(), cache: "no-store" });
+  if (!r.ok) return null;
+  const p = await r.json();
+  return p?.id ? { id: p.id, status: String(p.status), value: Number(p.value), externalReference: p.externalReference ?? null } : null;
+}
+export async function buscarTransferencia(id: string): Promise<{ id: string; status: string } | null> {
+  if (!hasAsaas()) return null;
+  const r = await fetch(`${BASE}/transfers/${encodeURIComponent(id)}`, { headers: headers(), cache: "no-store" });
+  if (!r.ok) return null;
+  const t = await r.json();
+  return t?.id ? { id: t.id, status: String(t.status) } : null;
+}
+
+export type SubcontaResult ={ configurado: boolean; walletId?: string; apiKey?: string; erro?: string };
 
 // Cria uma subconta Asaas (marketplace) pro entregador MEI. SÓ CNPJ pode (regra BACEN). Retorna o
 // walletId (guardar p/ repasse interno) + apiKey (mostrada UMA vez — guardar só se a subconta for operar sozinha).
