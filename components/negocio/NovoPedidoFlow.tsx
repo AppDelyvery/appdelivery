@@ -264,18 +264,19 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
   const temDestino = !!coleta && !!entrega;
   const calculandoRota = temDestino && !rota;
 
-  async function solicitar() {
+  // Devolve false em falha: o SlideConfirm volta ao início para a loja tentar de novo.
+  async function solicitar(): Promise<boolean> {
     setErro(null);
     registerPush(); // gesto do usuário: autoriza push pra receber updates da entrega
     liberarSomStatus(); // destrava o som de status (aceito/coletado/entregue) no iOS
     // Sem backend configurado → mantém a simulação (demo).
     if (!prontoBackend) {
       setView("matching");
-      return;
+      return true;
     }
     if (!coleta || !entrega) {
       setErro("Escolha o endereço de coleta e de entrega na lista de sugestões.");
-      return;
+      return false;
     }
     setEnviando(true);
     try {
@@ -298,12 +299,14 @@ function FormScreen({ coleta, setColeta, entrega, setEntrega }: {
       });
       if (!r.ok) {
         setErro(traduzMotivo(r.motivo));
-        return;
+        return false;
       }
       setPedido({ id: r.pedidoId, token: r.trackingToken });
       setView("matching");
+      return true;
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Falha ao criar o pedido.");
+      return false;
     } finally {
       setEnviando(false);
     }
@@ -692,7 +695,6 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
           <div className="e99-chips">
             <span className="e99-chip go"><Icon name="shield" /> Antecedentes OK</span>
             <span className="e99-chip go"><Icon name="checkThin" /> CNH válida</span>
-            <span className="e99-chip go"><Icon name="user" /> Identidade</span>
           </div>
         </>
       ) : usarReal || running || !done ? (

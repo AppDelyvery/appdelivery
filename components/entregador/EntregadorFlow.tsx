@@ -14,7 +14,7 @@ import { Icon } from "../Icons";
 import MapaAoVivo from "../MapaAoVivo";
 import { useWakeLock } from "@/lib/useWakeLock";
 import { hasSupabase } from "@/lib/integracoes";
-import { usePedido } from "@/lib/pedido";
+import { usePedido, type PedidoAtivo } from "@/lib/pedido";
 import { useTetoProtecao, cobertura } from "@/lib/protecao";
 import EntregadorHome from "./EntregadorHome";
 import { registrarColeta, registrarEntrega } from "@/lib/entrega";
@@ -153,10 +153,10 @@ export default function EntregadorFlow() {
           </div>
           <div className={`c99-sheet${view === "finalizar" || view === "concluido" ? " alto" : ""}`}>
             <div className="emap-grab" />
-            {view === "coleta" && <Coleta />}
-            {view === "rota" && <Rota />}
-            {view === "finalizar" && <Finalizar />}
-            {view === "concluido" && <Concluido />}
+            {view === "coleta" && <Coleta pedido={p} />}
+            {view === "rota" && <Rota pedido={p} />}
+            {view === "finalizar" && <Finalizar pedido={p} />}
+            {view === "concluido" && <Concluido pedido={p} />}
           </div>
         </div>
       </>
@@ -171,10 +171,10 @@ export default function EntregadorFlow() {
         {view === "cadastro" && <Cadastro />}
         {view === "verificando" && <Verificando />}
         {view === "disponivel" && <Oferta />}
-        {view === "coleta" && <Coleta />}
-        {view === "rota" && <Rota />}
-        {view === "finalizar" && <Finalizar />}
-        {view === "concluido" && <Concluido />}
+        {view === "coleta" && <Coleta pedido={pedidoCorrida} />}
+        {view === "rota" && <Rota pedido={pedidoCorrida} />}
+        {view === "finalizar" && <Finalizar pedido={pedidoCorrida} />}
+        {view === "concluido" && <Concluido pedido={pedidoCorrida} />}
       </div>
       {!noMap && (
         <MapaAoVivo frac={frac} running={running} done={done} eta={eta} onRouteMeta={setRouteMeta} idleLabel="Sua localização · Palmas-TO" posicaoReal={gps} origem={coletaPt} destino={entregaPt} fase={view === "coleta" ? "busca" : "entrega"} />
@@ -388,11 +388,12 @@ function useCancelarCorrida() {
   };
 }
 
-// Menu "Mais" da corrida (padrão B): endereços, contato, ajuda e cancelar.
-function MaisCorrida({ onFechar, onCancelar }: { onFechar: () => void; onCancelar: () => void }) {
+// Menu "Mais" da corrida (padrão B): endereços, ajuda e, só depois da coleta (Rota),
+// telefone de quem recebe e cancelar, como era antes do redesign.
+function MaisCorrida({ pedido, onFechar, onCancelar }: { pedido: PedidoAtivo | null; onFechar: () => void; onCancelar?: () => void }) {
   const { pedidoId } = useEntregador();
-  const pedido = usePedido(pedidoId);
-  const tel = pedido?.cliente_final_telefone?.replace(/\D/g, "") || null;
+  const coletado = pedido?.status === "coletado" || pedido?.status === "a_caminho_entrega";
+  const tel = coletado ? pedido?.cliente_final_telefone?.replace(/\D/g, "") || null : null;
   return (
     <div className="c99-veu" onClick={onFechar}>
       <div className="c99-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Mais opções da corrida">
@@ -411,25 +412,26 @@ function MaisCorrida({ onFechar, onCancelar }: { onFechar: () => void; onCancela
         )}
         <a className="c99-op" href="/entregador/ajuda"><Icon name="help" /> Central de ajuda <Icon name="chev" className="chev" /></a>
         {pedidoId && <BotaoSuporte onEnviar={(t, d) => abrirDisputa(pedidoId, "entregador", t, d).then((r) => (r.ok ? "ok" : r.motivo))} />}
-        <div className="gh">Corrida</div>
-        <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar corrida <Icon name="chev" className="chev" /></button>
+        {onCancelar && (
+          <>
+            <div className="gh">Corrida</div>
+            <button className="c99-op dg" onClick={onCancelar}><Icon name="stop" /> Cancelar corrida <Icon name="chev" className="chev" /></button>
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-function Coleta() {
+function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
   const { coletaFoto, setColetaFoto, setView, start, pedidoId } = useEntregador();
   const [foto, setFoto] = useState<File | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const { pos: gps } = useGeolocation(true);
-  const pedido = usePedido(pedidoId);
   const teto = useTetoProtecao();
   const [aviso, setAviso] = useState<number | null>(null); // distância em metros se longe
   const [mais, setMais] = useState(false);
-  const [cancelar, setCancelar] = useState(false);
-  const cancelarCorrida = useCancelarCorrida();
 
   const colLat = pedido?.coleta_lat ?? null;
   const colLng = pedido?.coleta_lng ?? null;
@@ -525,15 +527,13 @@ function Coleta() {
         <div className="c99-dica">A foto na coleta entra na trilha de auditoria da encomenda.</div>
       </div>
       {aviso != null && <AvisoForaDoLocal distancia={aviso} acao="registrar a coleta" onConfirmar={() => void executar()} onCancelar={() => setAviso(null)} />}
-      {mais && <MaisCorrida onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
-      {cancelar && <CancelarCorrida onConfirmar={async (m) => { setCancelar(false); await cancelarCorrida(m); }} onFechar={() => setCancelar(false)} />}
+      {mais && <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} />}
     </>
   );
 }
 
-function Rota() {
-  const { done, eta, distKm, setView, pedidoId } = useEntregador();
-  const pedido = usePedido(pedidoId);
+function Rota({ pedido }: { pedido: PedidoAtivo | null }) {
+  const { done, eta, distKm, setView } = useEntregador();
   const pcSim = priceCalc("moto", distKm);
   const ganho = pedido?.preco_entregador ?? pcSim.driver;
   const [cancelar, setCancelar] = useState(false);
@@ -548,7 +548,7 @@ function Rota() {
           <div className="n">{pedido?.cliente_final_nome || "Quem recebe"}</div>
           <div className="r">{pedido?.descricao || "Encomenda"}</div>
         </div>
-        {pedido?.cliente_final_telefone && (
+        {(pedido?.status === "coletado" || pedido?.status === "a_caminho_entrega") && pedido?.cliente_final_telefone && (
           <a className="c99-cir" href={`tel:${pedido.cliente_final_telefone.replace(/\D/g, "")}`} aria-label="Ligar para quem recebe"><Icon name="phone" /></a>
         )}
         <button className="c99-cir" onClick={() => setMais(true)} aria-label="Mais opções"><Icon name="more" /></button>
@@ -572,20 +572,19 @@ function Rota() {
         )}
         <div className="c99-dica">O GPS do seu celular alimenta o mapa do cliente em tempo real.</div>
       </div>
-      {mais && <MaisCorrida onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
+      {mais && <MaisCorrida pedido={pedido} onFechar={() => setMais(false)} onCancelar={() => { setMais(false); setCancelar(true); }} />}
       {cancelar && <CancelarCorrida onConfirmar={async (m) => { setCancelar(false); await cancelarCorrida(m); }} onFechar={() => setCancelar(false)} />}
     </>
   );
 }
 
-function Finalizar() {
+function Finalizar({ pedido }: { pedido: PedidoAtivo | null }) {
   const { setSigData, sigData, setView, pedidoId } = useEntregador();
   const [foto, setFoto] = useState<File | null>(null);
   const [codigo, setCodigo] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const { pos: gps } = useGeolocation(true);
-  const pedido = usePedido(pedidoId);
   const [aviso, setAviso] = useState<number | null>(null);
 
   const confirmar = async () => {
@@ -672,9 +671,8 @@ function Finalizar() {
   );
 }
 
-function Concluido() {
+function Concluido({ pedido }: { pedido: PedidoAtivo | null }) {
   const { distKm, setView, setColetaFoto, setSigData, reset, pedidoId } = useEntregador();
-  const pedido = usePedido(pedidoId);
   const ganho = pedido?.preco_entregador ?? (hasSupabase() ? null : priceCalc("moto", distKm).driver);
   return (
     <>

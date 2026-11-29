@@ -72,7 +72,14 @@ export default function EntregadorHome() {
         taxa_aceitacao: met.taxa_aceitacao ?? null,
         taxa_finalizacao: met.taxa_finalizacao ?? null,
       });
-      const { data: p } = await sb.from("pedidos").select("preco_entregador,status,entregue_at").eq("status", "entregue");
+      // só os últimos 7 dias (não depende do corte de 1000 linhas do PostgREST)
+      const desde = new Date(Date.now() - 7 * 86400000).toISOString();
+      const { data: p } = await sb
+        .from("pedidos")
+        .select("preco_entregador,status,entregue_at")
+        .eq("status", "entregue")
+        .gte("entregue_at", desde)
+        .order("entregue_at", { ascending: false });
       if (p) {
         const lista = (p as { preco_entregador: number | null; entregue_at: string | null }[]).filter((x) => x.entregue_at);
         const t = (x: { entregue_at: string | null }) => new Date(x.entregue_at as string).getTime();
@@ -118,19 +125,21 @@ export default function EntregadorHome() {
     return () => pararAlerta();
   }, [oferta?.oferta_id]);
 
-  const onAceitar = async () => {
-    if (!oferta) return;
+  const onAceitar = async (): Promise<boolean> => {
+    if (!oferta) return false;
     setMsg(null);
     const r = await aceitar(oferta.oferta_id);
     if (r === "ok") {
       setPedidoId(oferta.pedido_id);
       setView("coleta");
+      return true;
     } else if (r === "expirada") setMsg("Essa oferta expirou.");
     else if (r === "indisponivel") setMsg("Outro entregador pegou primeiro.");
     else if (r === "nao-aprovado") setMsg("Seu cadastro ainda não foi aprovado.");
     else if (r === "ocupado") setMsg("Finalize a corrida atual antes de aceitar outra.");
     else if (r === "veiculo-incompativel") setMsg("Essa corrida é para outro tipo de veículo.");
     else setMsg("Não foi possível aceitar agora.");
+    return false; // SlideConfirm volta ao início
   };
 
   const conectar = () => { liberarAudio(); registerPush(); alternar(true, gps); };

@@ -15,7 +15,9 @@ export default function SlideConfirm({
   busy = false,
 }: {
   label: string;
-  onConfirm: () => void | Promise<void>;
+  /** Devolver false (ou lançar erro) faz o thumb voltar ao início para nova tentativa.
+   *  Retorno void mantém o comportamento antigo (fica no fim). */
+  onConfirm: () => void | boolean | Promise<void | boolean>;
   icon?: IconName;
   color?: "go" | "brand";
   disabled?: boolean;
@@ -45,6 +47,19 @@ export default function SlideConfirm({
     setDragging(true);
   };
 
+  const voltar = () => {
+    firedRef.current = false;
+    setX(0);
+  };
+  const disparar = async () => {
+    try {
+      if ((await onConfirm()) === false) voltar();
+    } catch (err) {
+      voltar();
+      throw err;
+    }
+  };
+
   const onMove = (e: React.PointerEvent) => {
     if (!dragging) return;
     const next = Math.min(maxRef.current, Math.max(0, e.clientX - startRef.current));
@@ -53,7 +68,7 @@ export default function SlideConfirm({
       firedRef.current = true;
       setDragging(false);
       setX(maxRef.current);
-      void onConfirm();
+      void disparar();
     }
   };
 
