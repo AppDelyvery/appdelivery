@@ -13,6 +13,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     const { data: perfil } = await sb.from("profiles").select("role").eq("id", user.id).single();
     const role = (perfil as { role?: string } | null)?.role;
     if (role !== "admin" && role !== "operador") redirect(rotaPorPapel(role));
+    // 2ª etapa (0076): quem ativou o código do celular só entra com a sessão verificada
+    const { data: aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") redirect("/verificar");
   }
   return <>{children}</>;
 }

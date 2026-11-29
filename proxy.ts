@@ -27,5 +27,5 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   // só as áreas com sessão; API, rastreio público, vitrine e estáticos ficam fora
-  matcher: ["/negocio/:path*", "/entregador/:path*", "/admin/:path*", "/login", "/cadastro/:path*"],
+  matcher: ["/negocio/:path*", "/entregador/:path*", "/admin/:path*", "/login", "/verificar", "/cadastro/:path*"],
 };
