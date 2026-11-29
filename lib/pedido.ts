@@ -24,10 +24,16 @@ export type PedidoAtivo = {
   vehicle_type: string;
   retornar: boolean;
   status: string;
+  // espera na coleta (0083) — opcionais: banco sem a migration devolve sem elas
+  minutos_espera?: number | null;
+  chegou_coleta_at?: string | null;
+  espera_extra_valor?: number | null;
 };
 
 const COLS =
   "id,coleta_endereco,coleta_lat,coleta_lng,entrega_endereco,entrega_lat,entrega_lng,preco_entregador,distancia_km,duracao_min,descricao,valor_declarado,cliente_final_nome,cliente_final_telefone,vehicle_type,retornar,status";
+const COLS_ESPERA = COLS + ",minutos_espera,chegou_coleta_at,espera_extra_valor";
+let semEspera = false; // banco sem a 0083: para de tentar as colunas novas
 
 export function usePedido(pedidoId: string | null) {
   const [pedido, setPedido] = useState<PedidoAtivo | null>(null);
@@ -43,8 +49,13 @@ export function usePedido(pedidoId: string | null) {
     const buscar = async () => {
       const sb = getBrowserSupabase();
       if (!sb) return;
-      const { data } = await sb.from("pedidos").select(COLS).eq("id", pedidoId).maybeSingle();
-      if (vivo) setPedido((data as PedidoAtivo) ?? null);
+      // tenta com as colunas da espera; banco ainda sem a 0083 → cai no select antigo
+      let { data, error } = await sb.from("pedidos").select(semEspera ? COLS : COLS_ESPERA).eq("id", pedidoId).maybeSingle();
+      if (error && !semEspera && (error.code === "42703" || /does not exist/i.test(error.message))) {
+        semEspera = true;
+        ({ data, error } = await sb.from("pedidos").select(COLS).eq("id", pedidoId).maybeSingle());
+      }
+      if (vivo) setPedido((data as unknown as PedidoAtivo) ?? null);
     };
     buscar();
     const t = setInterval(buscar, 5000);

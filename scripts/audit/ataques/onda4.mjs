@@ -138,6 +138,71 @@ try {
 
   });
 
+  await secao(async () => {
+  let r;
+  // ───────────────────────── item 3c · espera na coleta ─────────────────────────
+  console.log("\n## Item 3c · espera na coleta (10 min grátis, depois por minuto)");
+  await c.query("update config set cobranca_ativa = true, valor_espera_bloco = 4, espera_bloco_min = 10, take_rate = 0.2 where id = 1");
+  const temEspera = await temFn("cheguei_na_coleta");
+  // pedido já aceito pelo nosso entregador (criado como sistema: preço fixo 10/8/2, sem passar pela cobrança de 'buscando')
+  const pedidoAceito = async (declarado = 0) => (await q1(`insert into pedidos (estabelecimento_id, entregador_id, status, aceito_at,
+      coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng, vehicle_type, distancia_km,
+      preco_total, preco_entregador, preco_plataforma, minutos_espera)
+    values ($1,$2,'aceito',now(),'a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2,10,8,2,$3) returning id`, [est.id, ent.id, declarado])).id;
+  const pc = await pedidoAceito();
+  r = await tenta(est.profile_id, "select cheguei_na_coleta($1, -48.33, -10.18) r", [pc]);
+  ok("ATAQUE: outra conta (a loja) marca 'cheguei' pelo entregador", temEspera && !!r.erro, temEspera ? curto(r.erro) : "sem a 0083 não há relógio de espera");
+  r = await tenta(ent.profile_id, "select cheguei_na_coleta($1, -48.36, -10.18) r", [pc]); // ~3,3 km a oeste
+  ok("ATAQUE: entregador marca chegada LONGE da coleta (relógio começa antes de chegar)", temEspera && !!r.erro, temEspera ? curto(r.erro) : "sem a 0083 não há geofence");
+  r = await como(ent.profile_id, "select cheguei_na_coleta($1, -48.3301, -10.1801) r", [pc]);
+  ok("entregador no ponto (~15 m) marca chegada", !r.erro, curto(r.erro));
+  r = await como(ent.profile_id, "update pedidos set chegou_coleta_at = now() - interval '2 hours' where id = $1 returning id", [pc]);
+  const adiantou = (await q1("select chegou_coleta_at < now() - interval '1 hour' x from pedidos where id = $1", [pc]).catch(() => ({}))).x;
+  ok("ATAQUE: entregador adianta o relógio com update direto", temEspera && adiantou === false, r.erro ? curto(r.erro) : "relógio adiantado: " + adiantou);
+  r = await como(est.profile_id, `insert into pedidos (estabelecimento_id, coleta_endereco, coleta_lat, coleta_lng, entrega_endereco, entrega_lat, entrega_lng,
+      vehicle_type, distancia_km, espera_extra_valor) values ($1,'a',-10.18,-48.33,'b',-10.2,-48.34,'moto',2,-50) returning espera_extra_valor`, [est.id]);
+  ok("ATAQUE: loja cria pedido com espera_extra_valor negativa (desconto)", temEspera && (!!r.erro || Number(r.v) === 0), temEspera ? (r.erro ? curto(r.erro) : "gravou " + r.v) : "sem a 0083 a coluna não existe");
+  // 25 min de espera, nada declarado → 25 - 10 = 15 min × R$0,40 = R$6,00 (entregador R$4,80)
+  await pg_("update pedidos set chegou_coleta_at = now() - interval '25 minutes 10 seconds' where id = $1", [pc]);
+  const b = await q1("select preco_total t, preco_entregador e, preco_plataforma p from pedidos where id = $1", [pc]);
+  const saldo0 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  r = await como(ent.profile_id, "select registrar_coleta($1, '') r", [pc]);
+  const x = await q1("select espera_extra_min m, espera_extra_valor v, preco_total t, preco_entregador e, preco_plataforma p from pedidos where id = $1", [pc]);
+  const dif = (a, z) => Math.round((Number(a) - Number(z)) * 100) / 100;
+  ok("25 min esperando → cobra 15 min = R$6,00 (+6 no total, +4,80 entregador, +1,20 plataforma)",
+    Number(x.m) === 15 && Number(x.v) === 6 && dif(x.t, b.t) === 6 && dif(x.e, b.e) === 4.8 && dif(x.p, b.p) === 1.2,
+    `${r.v ?? r.erro} · min ${x.m} · R$ ${x.v} · ${x.t}/${x.e}/${x.p}`);
+  const deb = await q1("select coalesce(sum(valor),0) v from carteira_transacoes where pedido_id = $1 and tipo = 'debito'", [pc]);
+  const saldo1 = Number((await q1("select saldo_carteira s from estabelecimentos where id = $1", [est.id])).s ?? 0);
+  ok("carteira da loja debitada em R$6,00, ligada ao pedido", Number(deb.v) === 6 && Math.abs(saldo0 - saldo1 - 6) < 0.001, `debito ${deb.v} · saldo ${saldo0} → ${saldo1}`);
+  await pg_("update pedidos set status = 'entregue', entregue_at = now() where id = $1", [pc]);
+  const pago = await q1("select valor, taxa from pagamentos where pedido_id = $1 and metodo = 'carteira'", [pc]);
+  ok("na entrega o entregador recebe preço + espera", Number(pago.valor) === Number(x.e) && dif(pago.valor, b.e) === 4.8, `${pago.valor} · taxa ${pago.taxa}`);
+  // dentro da tolerância
+  const pt = await pedidoAceito();
+  await como(ent.profile_id, "select cheguei_na_coleta($1, -48.33, -10.18) r", [pt]);
+  await pg_("update pedidos set chegou_coleta_at = now() - interval '8 minutes' where id = $1", [pt]);
+  await como(ent.profile_id, "select registrar_coleta($1, '') r", [pt]);
+  r = await q1("select espera_extra_valor v, preco_total t from pedidos where id = $1", [pt]);
+  ok("8 min (dentro dos 10 grátis) → R$0", Number(r.v) === 0, `${r.v} · total ${r.t}`);
+  await pg_("update pedidos set status = 'entregue', entregue_at = now() where id = $1", [pt]);
+  // declarado conta como pago adiantado + teto de 60 min
+  const pd = await pedidoAceito(20);
+  await como(ent.profile_id, "select cheguei_na_coleta($1, -48.33, -10.18) r", [pd]);
+  await pg_("update pedidos set chegou_coleta_at = now() - interval '200 minutes' where id = $1", [pd]);
+  await como(ent.profile_id, "select registrar_coleta($1, '') r", [pd]);
+  r = await q1("select espera_extra_min m, espera_extra_valor v from pedidos where id = $1", [pd]);
+  await pg_("update pedidos set status = 'entregue', entregue_at = now() where id = $1", [pd]);
+  ok("loja declarou 20 min e a espera foi 200 → extra para no teto (20 + 40 = 60 min, R$16)", Number(r.m) === 40 && Number(r.v) === 16, `${r.m} min · R$ ${r.v}`);
+  // sem marcar chegada → nada
+  const pn = await pedidoAceito();
+  await como(ent.profile_id, "select registrar_coleta($1, '') r", [pn]);
+  r = await q1("select espera_extra_valor v from pedidos where id = $1", [pn]);
+  ok("coleta sem 'cheguei' marcado → sem espera cobrada", Number(r.v ?? 0) === 0, String(r.v));
+  r = await como(ent.profile_id, "select chegou_coleta_at, espera_extra_valor from pedidos where id = $1", [pc]);
+  ok("entregador lê as colunas novas (grant por coluna)", temEspera && !r.erro, curto(r.erro));
+  });
+
   // ITENS-SEGUINTES
 } catch (e) {
   falhas++;

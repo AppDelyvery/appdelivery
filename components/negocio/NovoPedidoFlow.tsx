@@ -23,6 +23,7 @@ import { abrirDisputa } from "@/actions/disputas";
 import { registerPush } from "@/lib/push";
 import { prepararSomStatus, liberarSomStatus, tocarSomStatus } from "@/lib/somStatus";
 import { hasSupabase } from "@/lib/integracoes";
+import { useRegraEspera } from "@/lib/espera";
 import { money, PRICE, priceCalc, faixaDoVeiculo, VEICULOS, type Veiculo } from "@/lib/precos";
 import { STEPS } from "@/lib/rota";
 import { fetchDirections } from "@/lib/mapbox";
@@ -552,6 +553,10 @@ function MatchingScreen() {
 
 type StatusNeg = {
   status: string;
+  // espera na coleta (0083): ausentes enquanto o banco não tiver a migration
+  chegou_coleta_at?: string | null;
+  minutos_espera?: number | null;
+  espera_extra_valor?: number | null;
   entregador: { nome: string; vehicle_type: string; placa: string | null; rating: number | null } | null;
 };
 const STATUS_TXT: Record<string, string> = {
@@ -637,6 +642,7 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
     const t = setInterval(() => setAgora(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
+  const regraEsp = useRegraEspera();
   const [copiado, setCopiado] = useState(false);
   const linkCliente = pedido ? `/rastreio/${pedido.token}` : "";
   const copiarLink = async () => {
@@ -674,6 +680,21 @@ function TrackingScreen({ real, posReal, entrega }: { real: StatusNeg | null; po
             <span className="e99-chip go"><Icon name="checkThin" /> CNH válida</span>
             <span className="e99-chip go"><Icon name="checkThin" /> Identidade</span>
           </div>
+          {real?.chegou_coleta_at && ["aceito", "a_caminho_coleta"].includes(real.status) && (
+            <div className="trust-banner" style={{ marginTop: 10 }}>
+              <Icon name="clock" />
+              <div>
+                <b>{ent.nome.split(" ")[0]} chegou na coleta</b> há {Math.max(0, Math.floor((agora - new Date(real.chegou_coleta_at).getTime()) / 60000))} min.
+                {" "}Espera grátis até {regraEsp.tolerancia + Number(real.minutos_espera ?? 0)} min; depois disso cada minuto entra no frete.
+              </div>
+            </div>
+          )}
+          {Number(real?.espera_extra_valor ?? 0) > 0 && (
+            <div className="trust-banner" style={{ marginTop: 10 }}>
+              <Icon name="clock" />
+              <div>Espera na coleta: <b>{money(Number(real?.espera_extra_valor))}</b> somados ao frete.</div>
+            </div>
+          )}
         </>
       ) : usarReal || running || !done ? (
         // ainda sem entregador designado → procurando (com feedback real)

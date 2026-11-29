@@ -25,6 +25,8 @@ import { getBrowserSupabase } from "@/lib/supabase/browser";
 import { money, priceCalc } from "@/lib/precos";
 import { DESTINO, ORIGEM, geoDist } from "@/lib/rota";
 import { useEntregador, type EntregadorView } from "./EntregadorContext";
+import { chegueiNaColeta, esperaExtra, useDesde, useRegraEspera } from "@/lib/espera";
+import type { LngLat } from "@/lib/rota";
 
 const km1 = (n: number) => n.toFixed(1).replace(".", ",");
 const emCorridaGps = (v: EntregadorView) => v === "coleta" || v === "rota";
@@ -455,6 +457,64 @@ function MaisCorrida({ pedido, onFechar, onCancelar, problema }: { pedido: Pedid
   );
 }
 
+// Relógio de espera na coleta (0083, padrão 99 Entrega / Lalamove): "Cheguei" liga o relógio (o banco
+// confere 300 m do ponto); tolerância grátis e depois por minuto. A prévia aqui usa a mesma conta do
+// banco; o valor que vale é o que o banco grava na coleta.
+function EsperaColeta({ pedido, gps }: { pedido: PedidoAtivo | null; gps: LngLat | null }) {
+  const regra = useRegraEspera();
+  const [chegouLocal, setChegouLocal] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const inicio = pedido?.chegou_coleta_at ?? chegouLocal;
+  const seg = useDesde(inicio);
+  // sem pedido real ou banco sem a 0083 (coluna não veio): sem relógio
+  if (!pedido || pedido.chegou_coleta_at === undefined) return null;
+  const declarado = Number(pedido.minutos_espera ?? 0);
+
+  const marcar = async () => {
+    setErro(null);
+    if (!gps) { setErro("Ative o GPS para marcar a chegada."); return; }
+    setBusy(true);
+    const r = await chegueiNaColeta(pedido.id, gps[0], gps[1]);
+    setBusy(false);
+    if (r.ok) { setChegouLocal(new Date().toISOString()); return; }
+    const longe = r.motivo.match(/longe-da-coleta (\d+)/);
+    setErro(longe ? `Você está a ${longe[1]} m da coleta. O relógio liga a até 300 m do ponto.`
+      : r.motivo.includes("status-invalido") ? "Essa corrida não está na etapa de coleta." : "Não deu para marcar a chegada. Tente de novo.");
+  };
+
+  if (!inicio) {
+    return (
+      <>
+        <button className="btn btn-go" style={{ width: "100%", marginBottom: 10 }} disabled={busy} onClick={() => void marcar()}>
+          <Icon name="clock" /> {busy ? "Marcando..." : "Cheguei na coleta"}
+        </button>
+        <div className="c99-dica" style={{ marginTop: -4, marginBottom: 10 }}>
+          Marque ao chegar: depois de {regra.tolerancia + declarado} min de espera, cada minuto vira ganho extra.
+        </div>
+        {erro && <div className="c99-dica" style={{ color: "var(--warn)", marginBottom: 10 }}>{erro}</div>}
+      </>
+    );
+  }
+  const min = Math.floor(seg / 60);
+  const mmss = `${String(min).padStart(2, "0")}:${String(Math.floor(seg % 60)).padStart(2, "0")}`;
+  const gratis = regra.tolerancia + declarado;
+  const x = esperaExtra(min, declarado, regra);
+  return (
+    <div className="c99-ganho" style={{ marginTop: 0, marginBottom: 10 }} role="timer" aria-live="off">
+      <span className="i"><Icon name="clock" /></span>
+      <div>
+        <div className="l">Esperando há {mmss}</div>
+        <div style={{ fontSize: 13, color: "var(--go-dark)" }}>
+          {x.valor > 0
+            ? `+${money(x.entregador)} pra você pela espera (${x.min} min além de ${gratis})`
+            : `Grátis para a loja até ${gratis} min · depois ${money(regra.porMin * (1 - regra.takeRate))}/min pra você`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
   const { coletaFoto, setColetaFoto, setView, start, pedidoId } = useEntregador();
   const [foto, setFoto] = useState<File | null>(null);
@@ -542,6 +602,7 @@ function Coleta({ pedido }: { pedido: PedidoAtivo | null }) {
           </>
         ) : (
           <>
+            <EsperaColeta pedido={pedido} gps={gps} />
             <label className="upload" style={{ marginBottom: 10 }}>
               <div className="ic">
                 <Icon name={foto ? "checkThin" : "camera"} />

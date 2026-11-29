@@ -8,7 +8,7 @@ import { money } from "@/lib/precos";
 import { criarRecarga, type RecargaResult } from "@/actions/recarga";
 
 type Estab = { razao_social: string; saldo_carteira: number | null };
-type Mov = { tipo: string; valor: number; created_at: string };
+type Mov = { tipo: string; valor: number; pedido_id: string | null; created_at: string };
 const dtMov = (s: string) => new Date(s).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 export default function CarteiraNegocio() {
@@ -81,13 +81,19 @@ export default function CarteiraNegocio() {
           <div style={{ fontSize: 12.5, color: "var(--faint)" }}>Sem movimentação ainda. Suas recargas e o débito das entregas aparecem aqui.</div>
         ) : (
           movs.map((m, i) => {
-            const cred = m.tipo === "credito";
+            const cred = m.tipo !== "debito"; // credito (recarga/estorno) e reembolso somam
+            // o 1º débito de um pedido é o frete; débito seguinte do mesmo pedido é a espera na coleta (0083)
+            const espera = m.tipo === "debito" && !!m.pedido_id &&
+              movs.slice(i + 1).some((o) => o.tipo === "debito" && o.pedido_id === m.pedido_id);
+            const rotulo = m.tipo === "reembolso" ? "Reembolso de disputa"
+              : cred ? (m.pedido_id ? "Estorno de entrega" : "Recarga")
+                : espera ? "Espera na coleta" : "Frete de entrega";
             return (
               <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "9px 0", borderBottom: "1px solid var(--line)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   <span style={{ width: 32, height: 32, borderRadius: 9, display: "grid", placeItems: "center", flexShrink: 0, background: cred ? "color-mix(in srgb, var(--go) 13%, transparent)" : "var(--bg)", color: cred ? "var(--go)" : "var(--muted)" }}><Icon name={cred ? "upload" : "pkg"} /></span>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{cred ? "Recarga" : "Frete de entrega"}</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{rotulo}</div>
                     <div style={{ fontSize: 11.5, color: "var(--muted)" }}>{dtMov(m.created_at)}</div>
                   </div>
                 </div>
