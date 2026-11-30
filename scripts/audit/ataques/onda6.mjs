@@ -397,6 +397,38 @@ try {
   ok("G: modo alertar com janela fechada: alerta e veredito 'ruim', config fica", r.v?.acao === "alertada" && g.status === "ruim" && Number(await cfgVal("cascata_exclusiva_s")) === x + 21,
     `${r.v?.acao ?? curto(r.erro)} · ${g.status} · ${await cfgVal("cascata_exclusiva_s")}`);
   await como(adm, `select admin_vigia_config('{"janela_max_min": 360}'::jsonb) r`);
+
+  // H · ajuste 3 (cenário do Crivo): v2 muda raio, v3 muda take_rate, v4 desfaz v2.
+  // Depois v3 piora: o "anterior" de v3 não pode ser v2 (ruim), e v4 (desfazer) não é julgada → raio não volta pro valor ruim.
+  await limpaPendentes();
+  r = await como(adm, `select admin_vigia_config('{"modo": "reverter"}'::jsonb) r`);
+  const raio0 = Number(await cfgVal("raio_aceite_max_m")), take0 = Number(await cfgVal("take_rate"));
+  const raioRuim = raio0 === 6000 ? 6500 : 6000;
+  const TH = "2020-07-06T12:00:00Z";
+  const h2 = (await mudaCfg("raio_aceite_max_m", raioRuim, TH)).v;
+  const h3 = (await mudaCfg("take_rate", Math.round((take0 + 0.01) * 10000) / 10000, "2020-07-06T13:05:00Z")).v;
+  await lote("2020-07-05T12:01:00Z", 25, 2, 30);  await lote("2020-07-06T12:01:00Z", 25, 2, 300);   // janela de v2
+  await lote("2020-07-05T13:06:00Z", 25, 2, 30);  await lote("2020-07-06T13:06:00Z", 25, 2, 300);   // janela de v3
+  r = await pg_("select vigia_ciclo($1::timestamptz + interval '71 minutes') r", [TH]);
+  const h4 = await ver(await maxVer());
+  ok("H: v2 piorou e foi desfeita por v4 (raio volta ao valor bom)", Number(h4.desfez) === h2 && Number(await cfgVal("raio_aceite_max_m")) === raio0 && (await ver(h2)).status === "ruim",
+    `v4 desfez v${h4.desfez} · raio ${await cfgVal("raio_aceite_max_m")} (bom ${raio0}) · v2 ${(await ver(h2)).status}`);
+  r = await pg_("select vigia_ciclo($1::timestamptz + interval '126 minutes') r", [TH]);
+  const h3v = await ver(h3), h4v = await ver(h4.versao), h5 = await ver(await maxVer());
+  const a4 = (r.v?.versoes ?? []).find((x) => Number(x.versao) === Number(h4.versao));
+  ok("H: raio NÃO volta pro valor ruim (" + raioRuim + ") quando v3 é desfeita", Number(await cfgVal("raio_aceite_max_m")) === raio0 && Number(await cfgVal("take_rate")) === take0,
+    `raio ${await cfgVal("raio_aceite_max_m")} · take ${await cfgVal("take_rate")} (esperado ${raio0} · ${take0})`);
+  ok("H: 'anterior' de v3 pula a v2 ruim", h3v.status === "ruim" && Number(h5.desfez) === h3 && Number(h5.restaurada_de) < h2 && (await ver(h5.restaurada_de)).status !== "ruim",
+    `v3 ${h3v.status} · v5 desfez v${h5.desfez} voltou pra v${h5.restaurada_de} (${(await ver(h5.restaurada_de)).status})`);
+  ok("H: versão que é um desfazer (v4) não é julgada pela comparação", a4?.acao === "desfazer-nao-julgado" && h4v.status !== "ruim" && h4v.avaliacao?.nao_julgada === "desfazer",
+    `${a4?.acao} · ${h4v.status} · ${JSON.stringify(h4v.avaliacao)}`);
+  await c.query("savepoint h");
+  await c.query("update config_versoes set status = 'ruim' where versao < $1", [h3]);
+  const sa3 = await pg_("select vigia_desfazer($1) r", [h3]);
+  ok("H: sem versão anterior não-ruim, desfazer não mexe em nada (o ciclo alerta 'não deu pra desfazer')", sa3.v?.res === "sem-anterior", JSON.stringify(sa3.v ?? sa3.erro));
+  await c.query("rollback to savepoint h");
+  await limpaPendentes();
+  await como(adm, `select admin_vigia_config('{"modo": "alertar"}'::jsonb) r`);
   });
 
   // ═════════════════════════ 5 · conserto mecânico, alertas e chave geral ═════════════════════════
@@ -437,6 +469,17 @@ try {
   ok("item 5: dentro de 6 h o pedido não alerta de novo", (await nAlerta("sem-entregador:" + p)) === 1, r.v ? "" : curto(r.erro));
   r = await pg_("select vigia_ciclo(now() + interval '6 hours 1 minute') r");
   ok("item 5: passou 6 h ainda travado, alerta de novo", (await nAlerta("sem-entregador:" + p)) === 2, `${await nAlerta("sem-entregador:" + p)}`);
+  const maxP = Number((await q1("select alerta_max_por_pedido n from vigia_config")).n);
+  r = await pg_("select vigia_ciclo(now() + interval '12 hours 3 minutes') r");
+  const r2 = await pg_("select vigia_ciclo(now() + interval '30 hours') r");
+  const zAb = Number((await q1("select count(*) n from vigia_alertas where chave = $1 and resolvido_at is null", ["sem-entregador:" + p])).n);
+  ok("ajuste 2: pedido zumbi escala no máximo alerta_max_por_pedido vezes (padrão 2), depois silencia",
+    maxP === 2 && (await nAlerta("sem-entregador:" + p)) === 2 && !r.erro && !r2.erro, `max ${maxP} · alertas ${await nAlerta("sem-entregador:" + p)}`);
+  ok("ajuste 2: os alertas do zumbi seguem abertos no painel (não some)", zAb === 2, `${zAb} abertos`);
+  r = await como(adm, `select admin_vigia_config('{"alerta_max_por_pedido": 3}'::jsonb) r`);
+  await pg_("select vigia_ciclo(now() + interval '36 hours 10 minutes') r");
+  ok("ajuste 2: teto por pedido é configurável (3 → escala a 3ª vez)", r.v === "ok" && (await nAlerta("sem-entregador:" + p)) === 3, `${r.v ?? curto(r.erro)} · ${await nAlerta("sem-entregador:" + p)}`);
+  await como(adm, `select admin_vigia_config('{"alerta_max_por_pedido": 2}'::jsonb) r`);
   const al3 = async (t) => (await pg_(`select vigia_alertar('cron_parado', 'cron parado: teste', 't', 'cron:teste-onda6', null, now() + $1::interval, false) r`, [t])).v;
   const k1 = await al3("0 minutes"), k2 = await al3("1 hour"), k3 = await al3("5 hours 59 minutes"), k4 = await al3("6 hours 1 minute");
   ok("item 5: cron parado alerta 1 vez a cada 6 h (não por hora)", !!k1 && k2 == null && k3 == null && !!k4 && (await nAlerta("cron:teste-onda6")) === 2,
@@ -495,12 +538,18 @@ try {
 
   const nP0 = await nAlerta("vigia-parado");
   const ult = (await q1("select max(d.start_time) u from cron.job_run_details d join cron.job j on j.jobid = d.jobid where j.jobname = 'vigia' and d.status = 'succeeded'")).u;
+  const inst = (await q1("select instalado_at i from vigia_config where id = 1")).i;
   r = await pg_("select vigia_sentinela() r");
-  ok("sentinela: job 'vigia' sem rodar com sucesso há 15 min = alerta 'o vigia parou'", r.v?.parado === true && (await nAlerta("vigia-parado")) === nP0 + 1,
+  ok("ajuste 1: logo depois da instalação, sem rodada ainda = NÃO alerta (marcador instalado_at)", !!inst && r.v?.parado === false && (await nAlerta("vigia-parado")) === nP0,
+    `${JSON.stringify(r.v ?? r.erro)} · instalado ${inst}`);
+  r = await tenta(adm, `select admin_vigia_config('{"instalado_at": "2000-01-01"}'::jsonb) r`);
+  ok("ATAQUE: admin reescreve o marcador de instalação pela RPC", r.v === "sem-mudanca" && String((await q1("select instalado_at i from vigia_config")).i) === String(inst), r.v ?? curto(r.erro));
+  r = await pg_("select vigia_sentinela(now() + interval '16 minutes') r");
+  ok("ajuste 1: 16 min depois da instalação sem rodar = alerta 'o vigia parou'", r.v?.parado === true && (await nAlerta("vigia-parado")) === nP0 + 1,
     `${JSON.stringify(r.v ?? r.erro)} · último ${ult}`);
   const sa = await q1("select canais from vigia_alertas where chave = 'vigia-parado' order by ref_at desc limit 1");
   ok("sentinela: alerta do vigia parado vai direto pro push", sa.canais?.push === true, JSON.stringify(sa.canais));
-  r = await pg_("select vigia_sentinela(now() + interval '10 minutes') r");
+  r = await pg_("select vigia_sentinela(now() + interval '26 minutes') r");
   ok("sentinela: não repete o alerta dentro de 6 h", (await nAlerta("vigia-parado")) === nP0 + 1, JSON.stringify(r.v ?? r.erro));
   const ins = await pg_(`insert into cron.job_run_details (jobid, runid, database, username, command, status, start_time, end_time)
      select jobid, (select coalesce(max(runid), 0) + 1 from cron.job_run_details), 'postgres', 'postgres', command, 'succeeded', now(), now()

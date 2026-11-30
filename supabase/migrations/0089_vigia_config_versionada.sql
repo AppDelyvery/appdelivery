@@ -164,7 +164,8 @@ create or replace function public.vigia_desfazer(p_versao bigint)
 declare v config_versoes; v_prev config_versoes; v_atual jsonb; v_chaves text[]; r jsonb; v_nova bigint;
 begin
   select * into v from config_versoes where versao = p_versao;
-  select * into v_prev from config_versoes where versao < p_versao order by versao desc limit 1;
+  -- "anterior" = a última versão abaixo que NÃO é ruim (nunca reinstala valor que já piorou a operação)
+  select * into v_prev from config_versoes where versao < p_versao and status <> 'ruim' order by versao desc limit 1;
   if v.versao is null or v_prev.versao is null then return jsonb_build_object('res', 'sem-anterior'); end if;
   select to_jsonb(c) into v_atual from config c where id = 1;
   select array_agg(k) into v_chaves from unnest(v.mudou) k
@@ -256,6 +257,8 @@ create table if not exists public.vigia_config (
   -- antes (base): o MESMO horário do dia nos base_dias dias anteriores (almoço compara com almoço)
   base_dias               int not null default 7     check (base_dias between 1 and 28),
   dedupe_horas            int not null default 6     check (dedupe_horas between 1 and 72),
+  -- pedido zumbi: cada pedido escala no máximo N vezes; depois fica só no painel (sem push)
+  alerta_max_por_pedido   int not null default 2     check (alerta_max_por_pedido between 1 and 50),
   amostra_min_pedidos     int not null default 20    check (amostra_min_pedidos between 5 and 10000),
   amostra_min_ofertas     int not null default 30    check (amostra_min_ofertas between 5 and 10000),
   sem_entregador_min      int not null default 10    check (sem_entregador_min between 1 and 240),
@@ -266,9 +269,12 @@ create table if not exists public.vigia_config (
   piora_cancel_pp         numeric not null default 10 check (piora_cancel_pp between 1 and 100),
   whatsapp_destino        text,
   updated_at              timestamptz not null default now(),
+  -- quando o vigia foi instalado: a sentinela não acusa "parado" antes do 1º ciclo ter tido tempo de rodar
+  instalado_at            timestamptz not null default now(),
   check (janela_max_min >= janela_min)
 );
 insert into public.vigia_config (id) values (1) on conflict (id) do nothing;
+update public.vigia_config set instalado_at = now() where id = 1;   -- marcador da instalação (esta migration)
 alter table public.vigia_config enable row level security;
 revoke all on public.vigia_config from anon, authenticated;
 grant select on public.vigia_config to authenticated;
@@ -515,6 +521,8 @@ begin
                from pedidos p
               where p.status = 'buscando' and p.entregador_id is null
                 and coalesce(p.buscando_desde, p.created_at) < p_agora - make_interval(mins => cf.sem_entregador_min)
+                -- zumbi: já escalou alerta_max_por_pedido vezes → segue no painel (alerta aberto), sem novo push
+                and (select count(*) from vigia_alertas a where a.chave = 'sem-entregador:' || p.id) < cf.alerta_max_por_pedido
     loop
       v_id := vigia_alertar('sem_entregador', 'pedido sem entregador',
            'Pedido ' || left(r.id::text, 8) || ' está há ' || r.min || ' min sem entregador.',
@@ -554,6 +562,15 @@ begin
   begin
     for v in select * from config_versoes where status = 'pendente' and avaliada_at is null order by versao limit 10 loop
       motivos := '{}';
+      v_ultima := v.versao;
+      if v.desfez is not null then
+        -- é o próprio desfazer do vigia: não entra na comparação (julgar e reverter isto reinstalaria o valor ruim)
+        update config_versoes set avaliada_at = p_agora, avaliacao = jsonb_build_object('nao_julgada', 'desfazer', 'desfez', v.desfez)
+         where versao = v.versao;
+        v_acao := 'desfazer-nao-julgado';
+        v_lista := v_lista || jsonb_build_object('versao', v.versao, 'acao', v_acao);
+        continue;
+      end if;
       select min(x.at) into v_prox from config_versoes x where x.versao > v.versao and x.at > v.at;
       v_fim := least(p_agora, v.at + make_interval(mins => cf.janela_max_min), coalesce(v_prox, p_agora));
       v_fechada := (v_prox is not null and v_prox <= p_agora) or p_agora >= v.at + make_interval(mins => cf.janela_max_min);
@@ -690,13 +707,16 @@ select cron.schedule('vigia', '*/5 * * * *', $$select vigia_ciclo()$$);
 -- Se o pg_cron inteiro parar, nada aqui roda: isso só um monitor externo pega.
 create or replace function public.vigia_sentinela(p_agora timestamptz default now())
  returns jsonb language plpgsql security definer set search_path to 'public' as $$
-declare v_ativo boolean; v_job boolean; v_ult timestamptz; v_err int; v_a uuid; v_b uuid; v_parado boolean;
+declare v_ativo boolean; v_job boolean; v_ult timestamptz; v_err int; v_a uuid; v_b uuid; v_parado boolean; v_inst timestamptz;
 begin
-  select ativo into v_ativo from vigia_config where id = 1;
+  select ativo, instalado_at into v_ativo, v_inst from vigia_config where id = 1;
   if v_ativo is distinct from true then return jsonb_build_object('vigia', 'desligado'); end if;   -- desligado de propósito
   select cj.active, (select max(d.start_time) from cron.job_run_details d where d.jobid = cj.jobid and d.status = 'succeeded')
     into v_job, v_ult from cron.job cj where cj.jobname = 'vigia';
-  v_parado := v_job is distinct from true or v_ult is null or v_ult < p_agora - interval '15 minutes';
+  -- nunca rodou: só é "parado" se o vigia já existe há mais de 15 min (evita alarme falso na instalação)
+  v_parado := v_job is distinct from true
+              or (v_ult is null and p_agora > coalesce(v_inst, p_agora) + interval '15 minutes')
+              or coalesce(v_ult < p_agora - interval '15 minutes', false);
   if v_parado then
     v_a := vigia_alertar('vigia_parado', 'o vigia parou',
       'O job do vigia não roda com sucesso há mais de 15 min. Conserto e alertas automáticos estão parados.',
@@ -779,7 +799,7 @@ begin
   if p is null or jsonb_typeof(p) <> 'object' then return 'invalido'; end if;
   select to_jsonb(c) into v_atual from vigia_config c where id = 1 for update;
   select string_agg(quote_ident(k), ', ') into v_cols
-    from jsonb_object_keys(p) k where v_atual ? k and k not in ('id', 'updated_at');
+    from jsonb_object_keys(p) k where v_atual ? k and k not in ('id', 'updated_at', 'instalado_at');
   if v_cols is null then return 'sem-mudanca'; end if;
   execute format('update vigia_config set (%1$s, updated_at) = (select %1$s, now() from jsonb_populate_record(null::vigia_config, $1)) where id = 1', v_cols)
     using v_atual || p;
