@@ -2,7 +2,7 @@
 --
 -- 1. Config versionada: toda mudança em `config` grava um retrato em `config_versoes`
 --    (versão, json, quem, quando, status pendente | boa | ruim). config_restaurar(versao) volta
---    a config inteira para aquele retrato: só admin pleno ou o sistema (cron / service role).
+--    a config inteira para aquele retrato (nunca uma versão ruim): só admin pleno ou o sistema.
 -- 2. Registro de ofertas: cada oferta da cascata (0086) vira uma linha em `oferta_eventos`
 --    (pedido, entregador, estágio, raio, enviada_at, resposta e tempo até responder). Entra por
 --    TRIGGER em `ofertas`: as funções da 0086 não mudam uma linha, e o log nunca derruba a oferta.
@@ -13,11 +13,15 @@
 --       sozinho. Já cobertos (não duplicar): processar_ofertas (15 s: expira oferta vencida e
 --       passa a cascata), liberar_aceites_travados (1 min: aceite com GPS parado volta pro pool),
 --       detectar_pedidos_em_risco (1 min: coleta atrasada / carga parada → em_risco).
---    b) compara as métricas depois da última mudança de config com as de antes. Piorou além do
---       limiar, com amostra mínima dos dois lados: no modo 'reverter' volta pra última versão boa,
---       marca a versão como ruim e alerta; no modo 'alertar' (PADRÃO) só alerta.
---    Alerta = push pros admins + faixa no Dashboard + gancho de WhatsApp SEM provedor (no-op).
---    Toda ação do vigia vai pro audit_log. Chave geral vigia_config.ativo.
+--    b) julga cada mudança de config pendente: depois = da mudança até min(agora, +janela_max_min,
+--       próxima mudança); antes = o MESMO horário nos base_dias dias anteriores. Piorou além do
+--       limiar, com amostra mínima dos dois lados: no modo 'reverter' desfaz SÓ o que aquela versão
+--       mudou, marca ruim e alerta; no modo 'alertar' (PADRÃO) só alerta.
+--    Alerta = painel/faixa do Dashboard por alerta (dedupe por chave em dedupe_horas) + 1 push-resumo
+--    por ciclo + gancho de WhatsApp SEM provedor (no-op). Toda ação e todo erro vão pro audit_log.
+--    Chave geral vigia_config.ativo. Sentinela (job próprio) alerta se o vigia parar > 15 min.
+-- Revisão Crivo (antes de aplicar): versão só nasce boa com núcleo igual à última boa; restaurar
+-- recusa versão ruim e checa o portão antes do diff; ciclo em sub-blocos com erro no audit_log.
 
 -- ═════════════════════════ 1. config versionada ═════════════════════════
 create table if not exists public.config_versoes (
@@ -32,7 +36,8 @@ create table if not exists public.config_versoes (
   status        text not null default 'pendente' check (status in ('pendente', 'boa', 'ruim')),
   avaliada_at   timestamptz,
   alertada_at   timestamptz,
-  avaliacao     jsonb
+  avaliacao     jsonb,
+  desfez        bigint references public.config_versoes(versao)   -- reversão do vigia: a versão que ela desfez
 );
 create index if not exists config_versoes_status_ix on public.config_versoes (status, versao desc);
 alter table public.config_versoes enable row level security;
@@ -53,19 +58,30 @@ create or replace function public.config_retrato(p_cfg jsonb)
   select p_cfg - 'id' - 'updated_at' - 'push_dispatch_secret'
 $$;
 
+-- o "núcleo" = o que o vigia julga e a restauração mexe (o retrato sem cobrança/infra)
+create or replace function public.config_nucleo(p jsonb)
+ returns jsonb language sql immutable as $$
+  select p - config_chaves_fora()
+$$;
+
 create or replace function public.versionar_config() returns trigger
  language plpgsql security definer set search_path to 'public' as $$
-declare v_mudou text[] := '{}'; k text;
+declare v_mudou text[] := '{}'; k text; v_boa jsonb; v_status text := 'pendente';
 begin
   for k in select jsonb_object_keys(config_retrato(to_jsonb(new))) loop
     if (to_jsonb(new) -> k) is distinct from (to_jsonb(old) -> k) then v_mudou := v_mudou || k; end if;
   end loop;
   if cardinality(v_mudou) = 0 then return new; end if;
-  -- mudou só o que a restauração não mexe (cobrança/infra): versão nasce boa, o vigia não julga
+  -- nasce boa SÓ se mudou apenas cobrança/infra E o resto da config é igual ao da última versão boa.
+  -- (se tem mudança pendente embaixo, a nova versão carrega ela e também fica pendente)
+  if v_mudou <@ config_chaves_fora() then
+    select dados into v_boa from config_versoes where status = 'boa' order by versao desc limit 1;
+    if v_boa is not null and config_nucleo(v_boa) = config_nucleo(config_retrato(to_jsonb(new))) then
+      v_status := 'boa';
+    end if;
+  end if;
   insert into config_versoes (dados, mudou, status, avaliada_at)
-  values (config_retrato(to_jsonb(new)), v_mudou,
-          case when v_mudou <@ config_chaves_fora() then 'boa' else 'pendente' end,
-          case when v_mudou <@ config_chaves_fora() then now() end);
+  values (config_retrato(to_jsonb(new)), v_mudou, v_status, case when v_status = 'boa' then now() end);
   return new;
 end $$;
 drop trigger if exists trg_versionar_config on public.config;
@@ -86,36 +102,86 @@ create or replace function public.chamada_do_sistema()
   select auth.uid() is null and coalesce(auth.jwt() ->> 'role', '') not in ('anon', 'authenticated')
 $$;
 
-create or replace function public.config_restaurar(p_versao bigint)
- returns text language plpgsql security definer set search_path to 'public' as $$
-declare v_dados jsonb; v_atual jsonb; v_cols text; v_antes bigint; v_nova bigint; v_mudou text[];
+-- interno: grava na config os valores de p_dados (só p_chaves, se vier) e devolve a versão que nasceu.
+-- só colunas que existem hoje, que estão no retrato e que a restauração pode mexer.
+create or replace function public.config_aplicar(p_dados jsonb, p_chaves text[] default null)
+ returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_atual jsonb; v_cols text; v_antes bigint; v_nova bigint; v_mudou text[];
 begin
-  if not (is_admin_pleno() or chamada_do_sistema()) then return 'nao-autorizado'; end if;
-  select dados into v_dados from config_versoes where versao = p_versao;
-  if v_dados is null then return 'nao-encontrada'; end if;
   select to_jsonb(c) into v_atual from config c where id = 1 for update;
-
-  -- só colunas que existem hoje, que estão no retrato e que a restauração pode mexer
   select string_agg(quote_ident(k), ', ' order by k), array_agg(k order by k)
     into v_cols, v_mudou
-    from jsonb_object_keys(v_dados) k
+    from jsonb_object_keys(p_dados) k
    where v_atual ? k and not (k = any(config_chaves_fora()))
-     and (v_dados -> k) is distinct from (v_atual -> k);
-  if v_cols is null then return 'sem-mudanca'; end if;
-
+     and (p_chaves is null or k = any(p_chaves))
+     and (p_dados -> k) is distinct from (v_atual -> k);
+  if v_cols is null then return jsonb_build_object('nova', null, 'mudou', '[]'::jsonb); end if;
   select coalesce(max(versao), 0) into v_antes from config_versoes;
   execute format('update config set (%1$s) = (select %1$s from jsonb_populate_record(null::config, $1)) where id = 1', v_cols)
-    using v_atual || v_dados;
+    using v_atual || p_dados;
   select max(versao) into v_nova from config_versoes where versao > v_antes;
-  -- o retrato que a restauração gerou é o de uma versão boa: nasce boa e aponta de onde veio
-  update config_versoes set origem = 'restauracao', restaurada_de = p_versao, status = 'boa', avaliada_at = now()
+  return jsonb_build_object('nova', v_nova, 'mudou', to_jsonb(v_mudou));
+end $$;
+revoke all on function public.config_aplicar(jsonb, text[]) from public, anon, authenticated;
+
+-- a versão que acabou de nascer de uma restauração/reversão é boa se o núcleo dela é o de uma versão boa
+create or replace function public.config_versao_igual_boa(p_versao bigint)
+ returns boolean language sql stable security definer set search_path to 'public' as $$
+  select exists (select 1 from config_versoes n, lateral (
+             select dados from config_versoes b where b.status = 'boa' and b.versao < n.versao order by b.versao desc limit 1) b
+          where n.versao = p_versao and config_nucleo(b.dados) = config_nucleo(n.dados))
+$$;
+revoke all on function public.config_versao_igual_boa(bigint) from public, anon, authenticated;
+
+create or replace function public.config_restaurar(p_versao bigint)
+ returns text language plpgsql security definer set search_path to 'public' as $$
+declare v config_versoes; r jsonb; v_nova bigint;
+begin
+  -- portão ANTES de qualquer leitura/diff: quem não pode não descobre nem se a versão existe
+  if not (is_admin_pleno() or chamada_do_sistema()) then return 'nao-autorizado'; end if;
+  select * into v from config_versoes where versao = p_versao;
+  if v.versao is null then return 'nao-encontrada'; end if;
+  if v.status = 'ruim' then return 'versao-ruim'; end if;    -- versão que piorou a operação não volta
+
+  r := config_aplicar(v.dados, null);
+  v_nova := (r ->> 'nova')::bigint;
+  if v_nova is null then return 'sem-mudanca'; end if;
+  update config_versoes set origem = 'restauracao', restaurada_de = p_versao,
+         status = case when v.status = 'boa' or config_versao_igual_boa(v_nova) then 'boa' else 'pendente' end,
+         avaliada_at = case when v.status = 'boa' or config_versao_igual_boa(v_nova) then now() end
    where versao = v_nova;
   perform auditar('config_restaurada', p_versao::text,
-    jsonb_build_object('nova_versao', v_nova, 'mudou', v_mudou, 'por', case when chamada_do_sistema() then 'sistema' else 'admin' end));
+    jsonb_build_object('nova_versao', v_nova, 'mudou', r -> 'mudou', 'por', case when chamada_do_sistema() then 'sistema' else 'admin' end));
   return 'ok';
 end $$;
 revoke all on function public.config_restaurar(bigint) from public, anon;
 grant execute on function public.config_restaurar(bigint) to authenticated;
+
+-- reversão do vigia: desfaz SÓ o que a versão ruim mudou (volta essas chaves pro valor da versão
+-- anterior), e só as que ninguém mexeu depois. Mudanças posteriores em outras chaves ficam.
+create or replace function public.vigia_desfazer(p_versao bigint)
+ returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v config_versoes; v_prev config_versoes; v_atual jsonb; v_chaves text[]; r jsonb; v_nova bigint;
+begin
+  select * into v from config_versoes where versao = p_versao;
+  select * into v_prev from config_versoes where versao < p_versao order by versao desc limit 1;
+  if v.versao is null or v_prev.versao is null then return jsonb_build_object('res', 'sem-anterior'); end if;
+  select to_jsonb(c) into v_atual from config c where id = 1;
+  select array_agg(k) into v_chaves from unnest(v.mudou) k
+   where not (k = any(config_chaves_fora())) and (v_atual -> k) is not distinct from (v.dados -> k);
+  if v_chaves is null then return jsonb_build_object('res', 'ja-mudou-depois'); end if;
+  r := config_aplicar(v_prev.dados, v_chaves);
+  v_nova := (r ->> 'nova')::bigint;
+  if v_nova is null then return jsonb_build_object('res', 'sem-mudanca'); end if;
+  update config_versoes set origem = 'restauracao', restaurada_de = v_prev.versao, desfez = p_versao,
+         status = case when config_versao_igual_boa(v_nova) then 'boa' else 'pendente' end,
+         avaliada_at = case when config_versao_igual_boa(v_nova) then now() end
+   where versao = v_nova;
+  perform auditar('config_restaurada', v_prev.versao::text,
+    jsonb_build_object('nova_versao', v_nova, 'mudou', r -> 'mudou', 'desfez', p_versao, 'por', 'sistema'));
+  return jsonb_build_object('res', 'ok', 'nova', v_nova, 'chaves', to_jsonb(v_chaves), 'voltou_para', v_prev.versao);
+end $$;
+revoke all on function public.vigia_desfazer(bigint) from public, anon, authenticated;
 
 -- ═════════════════════════ 2. registro de ofertas ═════════════════════════
 create table if not exists public.oferta_eventos (
@@ -184,8 +250,12 @@ create table if not exists public.vigia_config (
   id                      int primary key default 1 check (id = 1),
   ativo                   boolean not null default true,
   modo                    text not null default 'alertar' check (modo in ('alertar', 'reverter')),
-  janela_min              int not null default 60    check (janela_min between 10 and 1440),
-  base_min                int not null default 1440  check (base_min between 30 and 20160),
+  -- depois da mudança: julga a partir de janela_min e no máximo janela_max_min (ou até a próxima mudança)
+  janela_min              int not null default 60    check (janela_min between 10 and 720),
+  janela_max_min          int not null default 360   check (janela_max_min between 10 and 720),
+  -- antes (base): o MESMO horário do dia nos base_dias dias anteriores (almoço compara com almoço)
+  base_dias               int not null default 7     check (base_dias between 1 and 28),
+  dedupe_horas            int not null default 6     check (dedupe_horas between 1 and 72),
   amostra_min_pedidos     int not null default 20    check (amostra_min_pedidos between 5 and 10000),
   amostra_min_ofertas     int not null default 30    check (amostra_min_ofertas between 5 and 10000),
   sem_entregador_min      int not null default 10    check (sem_entregador_min between 1 and 240),
@@ -195,7 +265,8 @@ create table if not exists public.vigia_config (
   piora_recusa_pp         numeric not null default 20 check (piora_recusa_pp between 1 and 100),
   piora_cancel_pp         numeric not null default 10 check (piora_cancel_pp between 1 and 100),
   whatsapp_destino        text,
-  updated_at              timestamptz not null default now()
+  updated_at              timestamptz not null default now(),
+  check (janela_max_min >= janela_min)
 );
 insert into public.vigia_config (id) values (1) on conflict (id) do nothing;
 alter table public.vigia_config enable row level security;
@@ -209,7 +280,8 @@ create trigger trg_auditar_config after update on public.vigia_config
   for each row execute function public.auditar_config();
 
 -- ═════════════════════════ 3. métricas por janela ═════════════════════════
-create or replace function public.vigia_metricas(p_ini timestamptz, p_fim timestamptz)
+-- métricas sobre um conjunto de faixas de tempo (a base junta o mesmo horário de vários dias)
+create or replace function public.vigia_metricas_faixas(p_faixas tstzrange[])
  returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
 declare v_x int; r jsonb; o jsonb; ca jsonb;
 begin
@@ -217,19 +289,20 @@ begin
   v_x := coalesce(v_x, 10);
 
   with ped as (
-    select p.id, p.status::text st, coalesce(p.buscando_desde, p.created_at) desde, p.aceito_at
+    select p.id, p.status::text st, coalesce(p.buscando_desde, p.created_at) desde, p.aceito_at,
+           (select upper(f) from unnest(p_faixas) f where coalesce(p.buscando_desde, p.created_at) <@ f limit 1) fim
       from pedidos p
-     where coalesce(p.buscando_desde, p.created_at) >= p_ini and coalesce(p.buscando_desde, p.created_at) < p_fim
+     where coalesce(p.buscando_desde, p.created_at) <@ any(p_faixas)
   ), ace as (
     select extract(epoch from (p.aceito_at - coalesce(p.buscando_desde, p.created_at))) s
       from pedidos p
-     where p.aceito_at >= p_ini and p.aceito_at < p_fim and p.aceito_at >= coalesce(p.buscando_desde, p.created_at)
+     where p.aceito_at <@ any(p_faixas) and p.aceito_at >= coalesce(p.buscando_desde, p.created_at)
   ), atr as (
     select count(*) filter (where
              (aceito_at is not null and aceito_at - desde > make_interval(mins => v_x))
-          or (aceito_at is null and st = 'buscando' and p_fim - desde > make_interval(mins => v_x))
+          or (aceito_at is null and st = 'buscando' and fim - desde > make_interval(mins => v_x))
           or (aceito_at is null and st = 'cancelado' and coalesce(
-               (select max(c.created_at) from cancelamentos c where c.pedido_id = ped.id), p_fim) - desde > make_interval(mins => v_x))
+               (select max(c.created_at) from cancelamentos c where c.pedido_id = ped.id), fim) - desde > make_interval(mins => v_x))
            ) n, count(*) t
       from ped
   )
@@ -254,7 +327,7 @@ begin
     'taxa_recusa_expira', round(count(*) filter (where resposta in ('recusada', 'expirada'))::numeric / nullif(count(resposta), 0), 4),
     'resposta_media_s', round(avg(tempo_resposta_s), 1))
   into o
-  from oferta_eventos where enviada_at >= p_ini and enviada_at < p_fim;
+  from oferta_eventos where enviada_at <@ any(p_faixas);
 
   -- cancelamentos: toda linha (inclui entregador que desistiu e o pedido voltou pro pool);
   -- pedidos_cancelados: só os que terminaram cancelados (denominador = pedidos da janela)
@@ -265,31 +338,57 @@ begin
                          / nullif((r ->> 'pedidos')::int, 0), 4))
   into ca
   from cancelamentos c join pedidos p on p.id = c.pedido_id
-  where c.created_at >= p_ini and c.created_at < p_fim;
+  where c.created_at <@ any(p_faixas);
 
-  return jsonb_build_object('ini', p_ini, 'fim', p_fim, 'sem_entregador_min', v_x) || r || o || ca;
+  return jsonb_build_object('faixas', cardinality(p_faixas), 'ini', (select min(lower(f)) from unnest(p_faixas) f),
+                            'fim', (select max(upper(f)) from unnest(p_faixas) f), 'sem_entregador_min', v_x) || r || o || ca;
 end $$;
+revoke all on function public.vigia_metricas_faixas(tstzrange[]) from public, anon, authenticated;
+
+create or replace function public.vigia_metricas(p_ini timestamptz, p_fim timestamptz)
+ returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select vigia_metricas_faixas(array[tstzrange(p_ini, p_fim)])
+$$;
 revoke all on function public.vigia_metricas(timestamptz, timestamptz) from public, anon, authenticated;
 
 -- ═════════════════════════ 4. alertas ═════════════════════════
 create table if not exists public.vigia_alertas (
   id            uuid primary key default gen_random_uuid(),
   at            timestamptz not null default now(),
+  ref_at        timestamptz not null default now(),   -- relógio do ciclo que gerou (dedupe por janela)
   tipo          text not null,
   titulo        text not null,
   texto         text not null,
-  chave         text not null unique,      -- dedupe: o mesmo problema não alerta 2 vezes
+  chave         text not null,             -- dedupe: a mesma chave não alerta de novo dentro de dedupe_horas
   dados         jsonb,
   canais        jsonb,
+  resumo_id     uuid,
   resolvido_at  timestamptz,
   resolvido_por uuid
 );
 create index if not exists vigia_alertas_abertos_ix on public.vigia_alertas (at desc) where resolvido_at is null;
+create index if not exists vigia_alertas_chave_ix on public.vigia_alertas (chave, ref_at desc);
 alter table public.vigia_alertas enable row level security;
 revoke all on public.vigia_alertas from anon, authenticated;
 grant select on public.vigia_alertas to authenticated;
 drop policy if exists vigia_alertas_sel on public.vigia_alertas;
 create policy vigia_alertas_sel on public.vigia_alertas for select using (is_admin());
+
+-- 1 push por ciclo: o ciclo junta os alertas novos num resumo e só o resumo vai pro push/WhatsApp
+create table if not exists public.vigia_resumos (
+  id      uuid primary key default gen_random_uuid(),
+  at      timestamptz not null default now(),
+  ref_at  timestamptz not null default now(),
+  titulo  text not null,
+  texto   text not null,
+  alertas uuid[] not null,
+  canais  jsonb
+);
+alter table public.vigia_resumos enable row level security;
+revoke all on public.vigia_resumos from anon, authenticated;
+grant select on public.vigia_resumos to authenticated;
+drop policy if exists vigia_resumos_sel on public.vigia_resumos;
+create policy vigia_resumos_sel on public.vigia_resumos for select using (is_admin());
 
 -- GANCHO de WhatsApp: o AppDelyvery não tem provedor. Quando tiver, o envio entra AQUI
 -- (ex.: net.http_post pro provedor com vigia_config.whatsapp_destino). Hoje não envia nada.
@@ -303,24 +402,62 @@ begin
 end $$;
 revoke all on function public.vigia_whatsapp_hook(uuid) from public, anon, authenticated;
 
-create or replace function public.vigia_alertar(p_tipo text, p_titulo text, p_texto text, p_chave text, p_dados jsonb default null)
+-- p_push = false: o alerta entra no painel e espera o resumo do ciclo (vigia_resumir) pra ir pro push.
+create or replace function public.vigia_alertar(p_tipo text, p_titulo text, p_texto text, p_chave text,
+    p_dados jsonb default null, p_agora timestamptz default now(), p_push boolean default true)
  returns uuid language plpgsql security definer set search_path to 'public' as $$
-declare v_id uuid; v_wa text;
+declare v_id uuid; v_wa text; v_h int; v_chave text := coalesce(p_chave, gen_random_uuid()::text);
 begin
-  insert into vigia_alertas (tipo, titulo, texto, chave, dados)
-  values (p_tipo, p_titulo, p_texto, coalesce(p_chave, gen_random_uuid()::text), p_dados)
-  on conflict (chave) do nothing
+  perform pg_advisory_xact_lock(hashtext('vigia-alerta:' || v_chave));
+  select coalesce(dedupe_horas, 6) into v_h from vigia_config where id = 1;
+  v_h := coalesce(v_h, 6);
+  if exists (select 1 from vigia_alertas a where a.chave = v_chave
+              and a.ref_at > p_agora - make_interval(hours => v_h) and a.ref_at <= p_agora + make_interval(hours => v_h)) then
+    return null;
+  end if;
+  insert into vigia_alertas (tipo, titulo, texto, chave, dados, ref_at)
+  values (p_tipo, p_titulo, p_texto, v_chave, p_dados, p_agora)
   returning id into v_id;
-  if v_id is null then return null; end if;
-  perform notificar_evento('vigia', v_id);          -- push pros admins (no-op sem push_dispatch_url)
-  v_wa := vigia_whatsapp_hook(v_id);
-  update vigia_alertas set canais = jsonb_build_object('push', true, 'painel', true, 'whatsapp', v_wa) where id = v_id;
-  perform auditar('vigia_alerta', v_id::text, jsonb_build_object('tipo', p_tipo, 'titulo', p_titulo, 'chave', p_chave));
+  if p_push then
+    perform notificar_evento('vigia', v_id);          -- push pros admins (no-op sem push_dispatch_url)
+    v_wa := vigia_whatsapp_hook(v_id);
+    update vigia_alertas set canais = jsonb_build_object('push', true, 'painel', true, 'whatsapp', v_wa) where id = v_id;
+  else
+    update vigia_alertas set canais = jsonb_build_object('push', 'resumo', 'painel', true, 'whatsapp', 'resumo') where id = v_id;
+  end if;
+  perform auditar('vigia_alerta', v_id::text, jsonb_build_object('tipo', p_tipo, 'titulo', p_titulo, 'chave', v_chave));
   return v_id;
 end $$;
-revoke all on function public.vigia_alertar(text, text, text, text, jsonb) from public, anon, authenticated;
+revoke all on function public.vigia_alertar(text, text, text, text, jsonb, timestamptz, boolean) from public, anon, authenticated;
 
--- push do alerta: a rota /api/notify/dispatch chama isto quando tipo = 'vigia' (gated pelo segredo)
+create or replace function public.vigia_resumir(p_ids uuid[], p_agora timestamptz default now())
+ returns uuid language plpgsql security definer set search_path to 'public' as $$
+declare v_ids uuid[]; v_n int; v_t text; v_c text; v_id uuid; v_wa text;
+begin
+  -- só os que existem (um sub-bloco que falhou desfez os alertas dele)
+  select array_agg(id order by at, id) into v_ids from vigia_alertas where id = any(p_ids) and resumo_id is null;
+  v_n := coalesce(cardinality(v_ids), 0);
+  if v_n = 0 then return null; end if;
+  if v_n = 1 then
+    select titulo, texto into v_t, v_c from vigia_alertas where id = v_ids[1];
+  else
+    v_t := v_n || ' alertas';
+    select string_agg(x.titulo || case when x.n > 1 then ' (' || x.n || ')' else '' end, '; ' order by x.prim)
+      into v_c
+      from (select titulo, count(*) n, min(at) prim from vigia_alertas where id = any(v_ids) group by titulo) x;
+    v_c := v_c || '. Detalhes em Admin > Vigia.';
+  end if;
+  insert into vigia_resumos (titulo, texto, alertas, ref_at) values (v_t, v_c, v_ids, p_agora) returning id into v_id;
+  update vigia_alertas set resumo_id = v_id where id = any(v_ids);
+  perform notificar_evento('vigia', v_id);
+  v_wa := vigia_whatsapp_hook(v_id);
+  update vigia_resumos set canais = jsonb_build_object('push', true, 'whatsapp', v_wa) where id = v_id;
+  return v_id;
+end $$;
+revoke all on function public.vigia_resumir(uuid[], timestamptz) from public, anon, authenticated;
+
+-- push do alerta: a rota /api/notify/dispatch chama isto quando tipo = 'vigia' (gated pelo segredo).
+-- o id pode ser de um alerta (sentinela, push direto) ou de um resumo do ciclo.
 create or replace function public.subs_do_alerta_vigia(p_secret text, p_id uuid)
  returns table(endpoint text, p256dh text, auth text, titulo text, corpo text, url text)
  language plpgsql security definer set search_path to 'public' as $$
@@ -329,6 +466,7 @@ begin
   select push_dispatch_secret into v_secret from config_privada where id = 1;
   if v_secret is null or p_secret is null or p_secret <> v_secret then return; end if;
   select a.titulo, a.texto into v_t, v_c from vigia_alertas a where a.id = p_id;
+  if v_t is null then select r.titulo, r.texto into v_t, v_c from vigia_resumos r where r.id = p_id; end if;
   if v_t is null then return; end if;
   return query
     select s.endpoint, s.p256dh, s.auth, ('Vigia: ' || v_t)::text, v_c, '/admin/vigia'::text
@@ -340,73 +478,111 @@ grant execute on function public.subs_do_alerta_vigia(text, uuid) to anon, authe
 
 -- ═════════════════════════ 4. o ciclo do vigia ═════════════════════════
 -- p_agora existe pra prova (simular o relógio); o cron chama sem argumento.
+-- Cada etapa é um sub-bloco: erro numa etapa vai pro audit_log ('vigia_erro') e NÃO desfaz o que
+-- as etapas anteriores já consertaram. O ciclo nunca termina em erro.
 create or replace function public.vigia_ciclo(p_agora timestamptz default now())
  returns jsonb language plpgsql security definer set search_path to 'public' as $$
 declare
-  cf vigia_config; v config_versoes; v_boa bigint; v_res text;
-  n_relogio int := 0; n_oferta int := 0; n_alertas int := 0;
-  r record; antes jsonb; depois jsonb; motivos text[] := '{}'; v_acao text := 'nada';
-  a numeric; d numeric;
+  cf vigia_config; v config_versoes; v_res jsonb; v_id uuid; v_novos uuid[] := '{}'; v_erros text[] := '{}';
+  n_relogio int := 0; n_oferta int := 0; v_resumo uuid;
+  r record; antes jsonb; depois jsonb; motivos text[]; v_acao text := 'nada'; v_ultima bigint; v_lista jsonb := '[]'::jsonb;
+  a numeric; d numeric; v_prox timestamptz; v_fim timestamptz; v_fechada boolean; v_base tstzrange[];
 begin
   select * into cf from vigia_config where id = 1;
   if cf.id is null or not cf.ativo then return jsonb_build_object('vigia', 'desligado'); end if;
 
   -- ── (a) conserto mecânico (o que nenhum cron de hoje cobre) ──
-  -- pedido buscando sem relógio da cascata: a métrica e a cascata ficam sem referência
-  update pedidos set buscando_desde = coalesce(created_at, p_agora)
-   where status = 'buscando' and buscando_desde is null;
-  get diagnostics n_relogio = row_count;
-  -- oferta 'ofertada' sem prazo: processar_ofertas só expira quem tem expira_at; ficaria pra sempre
-  update ofertas set status = 'expirada', respondida_at = p_agora
-   where status = 'ofertada' and expira_at is null and coalesce(ofertada_at, p_agora) < p_agora - interval '5 minutes';
-  get diagnostics n_oferta = row_count;
-  if n_relogio + n_oferta > 0 then
-    perform auditar('vigia_conserto', null, jsonb_build_object('relogio_cascata', n_relogio, 'oferta_sem_prazo', n_oferta));
-  end if;
+  begin
+    -- pedido buscando sem relógio da cascata: a métrica e a cascata ficam sem referência
+    update pedidos set buscando_desde = coalesce(created_at, p_agora)
+     where status = 'buscando' and buscando_desde is null;
+    get diagnostics n_relogio = row_count;
+    -- oferta 'ofertada' sem prazo: processar_ofertas só expira quem tem expira_at; ficaria pra sempre
+    update ofertas set status = 'expirada', respondida_at = p_agora
+     where status = 'ofertada' and expira_at is null and coalesce(ofertada_at, p_agora) < p_agora - interval '5 minutes';
+    get diagnostics n_oferta = row_count;
+    if n_relogio + n_oferta > 0 then
+      perform auditar('vigia_conserto', null, jsonb_build_object('relogio_cascata', n_relogio, 'oferta_sem_prazo', n_oferta));
+    end if;
+  exception when others then
+    v_erros := v_erros || 'conserto'::text;
+    perform auditar('vigia_erro', 'conserto', jsonb_build_object('erro', sqlerrm, 'estado', sqlstate));
+  end;
 
-  -- ── (a) alertas do que não é mecânico ──
-  for r in select p.id, extract(epoch from (p_agora - coalesce(p.buscando_desde, p.created_at)))::int / 60 min
-             from pedidos p
-            where p.status = 'buscando' and p.entregador_id is null
-              and coalesce(p.buscando_desde, p.created_at) < p_agora - make_interval(mins => cf.sem_entregador_min)
-  loop
-    if vigia_alertar('sem_entregador', 'pedido sem entregador',
-         'Pedido ' || left(r.id::text, 8) || ' está há ' || r.min || ' min sem entregador.',
-         'sem-entregador:' || r.id, jsonb_build_object('pedido_id', r.id, 'min', r.min)) is not null then
-      n_alertas := n_alertas + 1;
-    end if;
-  end loop;
-  for r in select p.entregador_id, count(*) n from pedidos p
-            where p.entregador_id is not null and p.status in ('aceito', 'a_caminho_coleta', 'coletado', 'a_caminho_entrega')
-            group by 1 having count(*) > 1
-  loop
-    if vigia_alertar('entregador_duplo', 'entregador com 2 corridas',
-         'Um entregador está com ' || r.n || ' corridas ativas ao mesmo tempo. Confira no Despacho.',
-         'duplo:' || r.entregador_id || ':' || to_char(p_agora, 'YYYY-MM-DD'), jsonb_build_object('entregador_id', r.entregador_id, 'n', r.n)) is not null then
-      n_alertas := n_alertas + 1;
-    end if;
-  end loop;
-  -- os crons do despacho rodando (sem eles nada expira, nada reoferta, nada libera)
-  for r in select j.nome, cj.active,
-                  (select max(d.start_time) from cron.job_run_details d where d.jobid = cj.jobid and d.status = 'succeeded') ultimo
-             from unnest(array['processar-ofertas', 'liberar-aceites-travados', 'detectar-pedidos-em-risco']) j(nome)
-             left join cron.job cj on cj.jobname = j.nome
-  loop
-    if r.active is distinct from true or r.ultimo is null or r.ultimo < now() - interval '10 minutes' then
-      if vigia_alertar('cron_parado', 'cron parado: ' || r.nome,
-           'O job ' || r.nome || ' não roda com sucesso há mais de 10 min. O despacho automático pode estar parado.',
-           'cron:' || r.nome || ':' || to_char(now(), 'YYYY-MM-DD HH24'), jsonb_build_object('job', r.nome, 'ultimo', r.ultimo)) is not null then
-        n_alertas := n_alertas + 1;
+  -- ── (a) alertas do que não é mecânico (dedupe por chave dentro de dedupe_horas) ──
+  begin
+    for r in select p.id, extract(epoch from (p_agora - coalesce(p.buscando_desde, p.created_at)))::int / 60 min
+               from pedidos p
+              where p.status = 'buscando' and p.entregador_id is null
+                and coalesce(p.buscando_desde, p.created_at) < p_agora - make_interval(mins => cf.sem_entregador_min)
+    loop
+      v_id := vigia_alertar('sem_entregador', 'pedido sem entregador',
+           'Pedido ' || left(r.id::text, 8) || ' está há ' || r.min || ' min sem entregador.',
+           'sem-entregador:' || r.id, jsonb_build_object('pedido_id', r.id, 'min', r.min), p_agora, false);
+      if v_id is not null then v_novos := v_novos || v_id; end if;
+    end loop;
+    for r in select p.entregador_id, count(*) n from pedidos p
+              where p.entregador_id is not null and p.status in ('aceito', 'a_caminho_coleta', 'coletado', 'a_caminho_entrega')
+              group by 1 having count(*) > 1
+    loop
+      v_id := vigia_alertar('entregador_duplo', 'entregador com 2 corridas',
+           'Um entregador está com ' || r.n || ' corridas ativas ao mesmo tempo. Confira no Despacho.',
+           'duplo:' || r.entregador_id, jsonb_build_object('entregador_id', r.entregador_id, 'n', r.n), p_agora, false);
+      if v_id is not null then v_novos := v_novos || v_id; end if;
+    end loop;
+    -- os crons do despacho rodando (sem eles nada expira, nada reoferta, nada libera)
+    for r in select j.nome, cj.active,
+                    (select max(d.start_time) from cron.job_run_details d where d.jobid = cj.jobid and d.status = 'succeeded') ultimo
+               from unnest(array['processar-ofertas', 'liberar-aceites-travados', 'detectar-pedidos-em-risco']) j(nome)
+               left join cron.job cj on cj.jobname = j.nome
+    loop
+      if r.active is distinct from true or r.ultimo is null or r.ultimo < now() - interval '10 minutes' then
+        v_id := vigia_alertar('cron_parado', 'cron parado: ' || r.nome,
+             'O job ' || r.nome || ' não roda com sucesso há mais de 10 min. O despacho automático pode estar parado.',
+             'cron:' || r.nome, jsonb_build_object('job', r.nome, 'ultimo', r.ultimo), p_agora, false);
+        if v_id is not null then v_novos := v_novos || v_id; end if;
       end if;
-    end if;
-  end loop;
+    end loop;
+  exception when others then
+    v_erros := v_erros || 'alertas'::text;
+    perform auditar('vigia_erro', 'alertas', jsonb_build_object('erro', sqlerrm, 'estado', sqlstate));
+  end;
 
-  -- ── (b) a última mudança de config piorou a operação? ──
-  select * into v from config_versoes where status = 'pendente' order by versao desc limit 1;
-  if v.versao is not null and p_agora >= v.at + make_interval(mins => cf.janela_min) then
-    antes  := vigia_metricas(v.at - make_interval(mins => cf.base_min), v.at);
-    depois := vigia_metricas(v.at, p_agora);
-    if (antes ->> 'pedidos')::int >= cf.amostra_min_pedidos and (depois ->> 'pedidos')::int >= cf.amostra_min_pedidos then
+  -- ── (b) cada mudança de config pendente piorou a operação? ──
+  -- depois = [mudança, min(agora, mudança + janela_max_min, próxima mudança)]
+  -- antes  = o MESMO horário nos base_dias dias anteriores (mesma duração)
+  begin
+    for v in select * from config_versoes where status = 'pendente' and avaliada_at is null order by versao limit 10 loop
+      motivos := '{}';
+      select min(x.at) into v_prox from config_versoes x where x.versao > v.versao and x.at > v.at;
+      v_fim := least(p_agora, v.at + make_interval(mins => cf.janela_max_min), coalesce(v_prox, p_agora));
+      v_fechada := (v_prox is not null and v_prox <= p_agora) or p_agora >= v.at + make_interval(mins => cf.janela_max_min);
+      v_ultima := v.versao;
+      if not v_fechada and p_agora < v.at + make_interval(mins => cf.janela_min) then
+        v_acao := 'nada';
+        v_lista := v_lista || jsonb_build_object('versao', v.versao, 'acao', v_acao);
+        continue;
+      end if;
+      select array_agg(tstzrange(v.at - make_interval(days => k), v_fim - make_interval(days => k)) order by k)
+        into v_base from generate_series(1, cf.base_dias) k;
+      antes  := vigia_metricas_faixas(v_base);
+      depois := vigia_metricas_faixas(array[tstzrange(v.at, v_fim)]);
+
+      if (antes ->> 'pedidos')::int < cf.amostra_min_pedidos or (depois ->> 'pedidos')::int < cf.amostra_min_pedidos then
+        if v_fechada then
+          -- janela fechou sem amostra: não dá pra julgar; sai da fila (segue pendente, sem veredito)
+          update config_versoes set avaliada_at = p_agora,
+                 avaliacao = jsonb_build_object('amostra', 'pequena', 'antes', antes, 'depois', depois)
+           where versao = v.versao;
+          perform auditar('vigia_sem_amostra', v.versao::text, jsonb_build_object('antes', antes, 'depois', depois));
+          v_acao := 'sem-amostra';
+        else
+          v_acao := 'amostra-pequena';
+        end if;
+        v_lista := v_lista || jsonb_build_object('versao', v.versao, 'acao', v_acao);
+        continue;
+      end if;
+
       a := (antes ->> 'aceite_medio_s')::numeric; d := (depois ->> 'aceite_medio_s')::numeric;
       if a is not null and d is not null and d > a * (1 + cf.piora_aceite_pct / 100) and d - a >= cf.piora_aceite_min_s then
         motivos := motivos || ('tempo até aceite ' || round(a) || 's → ' || round(d) || 's');
@@ -429,51 +605,115 @@ begin
       if cardinality(motivos) = 0 then
         update config_versoes set status = 'boa', avaliada_at = p_agora,
                avaliacao = jsonb_build_object('antes', antes, 'depois', depois)
-         where status = 'pendente' and versao <= v.versao;
+         where versao = v.versao;
         perform auditar('vigia_versao_boa', v.versao::text, jsonb_build_object('antes', antes, 'depois', depois));
         v_acao := 'boa';
       elsif cf.modo = 'reverter' then
-        select max(versao) into v_boa from config_versoes where status = 'boa' and versao < v.versao;
-        if v_boa is null then
-          v_acao := 'piorou-sem-versao-boa';
-        else
-          v_res := config_restaurar(v_boa);
-          update config_versoes set status = 'ruim', avaliada_at = p_agora,
-                 avaliacao = jsonb_build_object('antes', antes, 'depois', depois, 'motivos', motivos, 'voltou_para', v_boa)
-           where status = 'pendente' and versao > v_boa and versao <= v.versao;
-          perform auditar('vigia_rollback', v.versao::text,
-            jsonb_build_object('voltou_para', v_boa, 'restaurar', v_res, 'motivos', motivos, 'antes', antes, 'depois', depois));
-          perform vigia_alertar('rollback', 'config revertida',
-            'A config v' || v.versao || ' piorou (' || array_to_string(motivos, '; ') || '). Voltei pra v' || v_boa || '.',
-            'rollback:' || v.versao, jsonb_build_object('versao', v.versao, 'voltou_para', v_boa, 'motivos', motivos));
+        -- desfaz SÓ o que esta versão mudou (o resto da config, inclusive mudanças depois dela, fica)
+        v_res := vigia_desfazer(v.versao);
+        update config_versoes set status = 'ruim', avaliada_at = p_agora,
+               avaliacao = jsonb_build_object('antes', antes, 'depois', depois, 'motivos', motivos, 'desfazer', v_res)
+         where versao = v.versao;
+        perform auditar('vigia_rollback', v.versao::text,
+          jsonb_build_object('desfazer', v_res, 'motivos', motivos, 'antes', antes, 'depois', depois));
+        if v_res ->> 'res' = 'ok' then
+          v_id := vigia_alertar('rollback', 'config revertida',
+            'A config v' || v.versao || ' piorou (' || array_to_string(motivos, '; ') || '). Desfiz o que ela mudou ('
+              || (select string_agg(x, ', ') from jsonb_array_elements_text(v_res -> 'chaves') x) || ').',
+            'rollback:' || v.versao, jsonb_build_object('versao', v.versao, 'desfazer', v_res, 'motivos', motivos), p_agora, false);
           v_acao := 'revertida';
+        else
+          v_id := vigia_alertar('piora', 'config piorou a operação',
+            'Depois da config v' || v.versao || ': ' || array_to_string(motivos, '; ') || '. Não deu pra desfazer sozinho ('
+              || (v_res ->> 'res') || '). Confira em Admin > Vigia.',
+            'piora:' || v.versao, jsonb_build_object('versao', v.versao, 'motivos', motivos, 'desfazer', v_res), p_agora, false);
+          v_acao := 'piorou-sem-desfazer';
+        end if;
+        if v_id is not null then v_novos := v_novos || v_id; end if;
+      else
+        -- modo só alertar: avisa uma vez; quando a janela fecha, a versão recebe o veredito 'ruim' (segue no ar)
+        if v.alertada_at is null then
+          update config_versoes set alertada_at = p_agora,
+                 avaliacao = jsonb_build_object('antes', antes, 'depois', depois, 'motivos', motivos)
+           where versao = v.versao;
+          perform auditar('vigia_alerta_piora', v.versao::text,
+            jsonb_build_object('modo', cf.modo, 'motivos', motivos, 'antes', antes, 'depois', depois));
+          v_id := vigia_alertar('piora', 'config piorou a operação',
+            'Depois da config v' || v.versao || ': ' || array_to_string(motivos, '; ') || '. '
+              || 'Modo só alertar: nada foi revertido. Restaure em Admin > Vigia se quiser.',
+            'piora:' || v.versao, jsonb_build_object('versao', v.versao, 'motivos', motivos), p_agora, false);
+          if v_id is not null then v_novos := v_novos || v_id; end if;
+          v_acao := 'alertada';
+        else
+          v_acao := 'ja-alertada';
+        end if;
+        if v_fechada then
+          update config_versoes set status = 'ruim', avaliada_at = p_agora,
+                 avaliacao = jsonb_build_object('antes', antes, 'depois', depois, 'motivos', motivos, 'modo', 'alertar')
+           where versao = v.versao;
         end if;
       end if;
-      if cardinality(motivos) > 0 and v_acao <> 'revertida' and v.alertada_at is null then
-        update config_versoes set alertada_at = p_agora,
-               avaliacao = jsonb_build_object('antes', antes, 'depois', depois, 'motivos', motivos)
-         where versao = v.versao;
-        perform auditar('vigia_alerta_piora', v.versao::text,
-          jsonb_build_object('modo', cf.modo, 'motivos', motivos, 'antes', antes, 'depois', depois));
-        perform vigia_alertar('piora', 'config piorou a operação',
-          'Depois da config v' || v.versao || ': ' || array_to_string(motivos, '; ') || '. '
-            || case when v_acao = 'piorou-sem-versao-boa' then 'Não há versão boa anterior pra voltar.'
-                    else 'Modo só alertar: nada foi revertido. Restaure em Admin > Vigia se quiser.' end,
-          'piora:' || v.versao, jsonb_build_object('versao', v.versao, 'motivos', motivos));
-        if v_acao = 'nada' then v_acao := 'alertada'; end if;
-      end if;
-    else
-      v_acao := 'amostra-pequena';
-    end if;
-  end if;
+      v_lista := v_lista || jsonb_build_object('versao', v.versao, 'acao', v_acao, 'motivos', to_jsonb(motivos));
+    end loop;
+  exception when others then
+    v_erros := v_erros || 'versoes'::text;
+    perform auditar('vigia_erro', 'versoes', jsonb_build_object('erro', sqlerrm, 'estado', sqlstate));
+  end;
+
+  -- ── 1 push por ciclo: resumo dos alertas novos ──
+  begin
+    v_resumo := vigia_resumir(v_novos, p_agora);
+  exception when others then
+    v_erros := v_erros || 'push'::text;
+    perform auditar('vigia_erro', 'push', jsonb_build_object('erro', sqlerrm, 'estado', sqlstate));
+  end;
 
   return jsonb_build_object('modo', cf.modo, 'relogio_cascata', n_relogio, 'oferta_sem_prazo', n_oferta,
-                            'alertas', n_alertas, 'versao', v.versao, 'acao', v_acao, 'motivos', motivos);
+                            'alertas', coalesce((select count(*) from vigia_alertas where id = any(v_novos)), 0),
+                            'resumo', v_resumo, 'versao', v_ultima, 'acao', v_acao,
+                            'motivos', coalesce((select x -> 'motivos' from jsonb_array_elements(v_lista) x
+                                                  where (x ->> 'versao')::bigint = v_ultima limit 1), '[]'::jsonb),
+                            'versoes', v_lista, 'erros', to_jsonb(v_erros));
+exception when others then
+  -- rede de segurança: nada escapa do ciclo sem registro
+  perform auditar('vigia_erro', 'ciclo', jsonb_build_object('erro', sqlerrm, 'estado', sqlstate));
+  return jsonb_build_object('erro', sqlerrm);
 end $$;
 revoke all on function public.vigia_ciclo(timestamptz) from public, anon, authenticated;
 
 do $$ begin perform cron.unschedule('vigia'); exception when others then null; end $$;
 select cron.schedule('vigia', '*/5 * * * *', $$select vigia_ciclo()$$);
+
+-- ═════════════════════════ sentinela: quem vigia o vigia ═════════════════════════
+-- Job separado (não mexe no processar-ofertas da 0086): a cada 5 min confere se o job 'vigia'
+-- rodou com sucesso nos últimos 15 min e se o ciclo registrou erro. Push direto (não tem ciclo pra resumir).
+-- Se o pg_cron inteiro parar, nada aqui roda: isso só um monitor externo pega.
+create or replace function public.vigia_sentinela(p_agora timestamptz default now())
+ returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_ativo boolean; v_job boolean; v_ult timestamptz; v_err int; v_a uuid; v_b uuid; v_parado boolean;
+begin
+  select ativo into v_ativo from vigia_config where id = 1;
+  if v_ativo is distinct from true then return jsonb_build_object('vigia', 'desligado'); end if;   -- desligado de propósito
+  select cj.active, (select max(d.start_time) from cron.job_run_details d where d.jobid = cj.jobid and d.status = 'succeeded')
+    into v_job, v_ult from cron.job cj where cj.jobname = 'vigia';
+  v_parado := v_job is distinct from true or v_ult is null or v_ult < p_agora - interval '15 minutes';
+  if v_parado then
+    v_a := vigia_alertar('vigia_parado', 'o vigia parou',
+      'O job do vigia não roda com sucesso há mais de 15 min. Conserto e alertas automáticos estão parados.',
+      'vigia-parado', jsonb_build_object('ativo', v_job, 'ultimo', v_ult), p_agora, true);
+  end if;
+  select count(*) into v_err from audit_log where acao = 'vigia_erro' and at > p_agora - interval '15 minutes';
+  if v_err > 0 then
+    v_b := vigia_alertar('vigia_erro', 'o vigia deu erro',
+      'O ciclo do vigia registrou ' || v_err || ' erro(s) nos últimos 15 min. Detalhes nas últimas ações em Admin > Vigia.',
+      'vigia-erro', jsonb_build_object('erros', v_err), p_agora, true);
+  end if;
+  return jsonb_build_object('vigia_rodou_at', v_ult, 'parado', v_parado, 'alertou_parado', v_a is not null, 'erros', v_err, 'alertou_erro', v_b is not null);
+end $$;
+revoke all on function public.vigia_sentinela(timestamptz) from public, anon, authenticated;
+
+do $$ begin perform cron.unschedule('vigia-sentinela'); exception when others then null; end $$;
+select cron.schedule('vigia-sentinela', '*/5 * * * *', $$select vigia_sentinela()$$);
 
 -- ═════════════════════════ 5. tela do admin ═════════════════════════
 create or replace function public.admin_vigia_painel()
@@ -490,7 +730,7 @@ begin
                               where c.id = 1 and p.status = 'buscando' and p.entregador_id is null
                                 and coalesce(p.buscando_desde, p.created_at) < now() - make_interval(mins => c.sem_entregador_min)),
     'versoes', coalesce((select jsonb_agg(x order by x.versao desc) from (
-        select v.versao, v.at, v.origem, v.restaurada_de, v.status, v.mudou, v.avaliada_at, v.alertada_at,
+        select v.versao, v.at, v.origem, v.restaurada_de, v.desfez, v.status, v.mudou, v.avaliada_at, v.alertada_at,
                v.avaliacao -> 'motivos' motivos, coalesce(pr.nome, case when v.ator is null then 'sistema' end) quem,
                (select v.dados - 'cobranca_ativa' - 'push_dispatch_url') dados
           from config_versoes v left join profiles pr on pr.id = v.ator
@@ -513,7 +753,7 @@ create or replace function public.admin_vigia_alertas_abertos()
  language sql stable security definer set search_path to 'public' as $$
   select a.id, a.at, a.tipo, a.titulo, a.texto from vigia_alertas a
    where is_admin() and a.resolvido_at is null and a.at > now() - interval '24 hours'
-   order by a.at desc limit 5
+   order by a.ref_at desc, a.id desc limit 5
 $$;
 revoke all on function public.admin_vigia_alertas_abertos() from public, anon;
 grant execute on function public.admin_vigia_alertas_abertos() to authenticated;

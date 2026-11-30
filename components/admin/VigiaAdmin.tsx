@@ -14,7 +14,7 @@ type Metricas = {
   cancelamentos: number; pedidos_cancelados: number; taxa_cancel: number | null;
 };
 type Versao = {
-  versao: number; at: string; origem: "inicial" | "mudanca" | "restauracao"; restaurada_de: number | null;
+  versao: number; at: string; origem: "inicial" | "mudanca" | "restauracao"; restaurada_de: number | null; desfez?: number | null;
   status: "pendente" | "boa" | "ruim"; mudou: string[]; motivos: string[] | null; quem: string | null;
   dados: Record<string, unknown>;
 };
@@ -22,7 +22,7 @@ type Acao = { at: string; acao: string; alvo: string | null; dados: Record<strin
 type Alerta = { id: string; at: string; tipo: string; titulo: string; texto: string; resolvido_at: string | null };
 type Painel = {
   pode_mudar: boolean;
-  cfg: { ativo: boolean; modo: "alertar" | "reverter"; janela_min: number; amostra_min_pedidos: number; sem_entregador_min: number; whatsapp_ligado: boolean };
+  cfg: { ativo: boolean; modo: "alertar" | "reverter"; janela_min: number; janela_max_min: number; base_dias: number; amostra_min_pedidos: number; sem_entregador_min: number; whatsapp_ligado: boolean };
   m10: Metricas; m60: Metricas; sem_entregador_agora: number;
   versoes: Versao[]; acoes: Acao[]; alertas: Alerta[];
 };
@@ -103,6 +103,7 @@ export default function VigiaAdmin() {
       error ? "Não restaurou: erro no banco." :
       data === "ok" ? `Configuração voltou para a versão ${v.versao}.` :
       data === "sem-mudanca" ? "Essa versão já é a que está valendo." :
+      data === "versao-ruim" ? "Essa versão piorou a operação e não pode voltar." :
       data === "nao-autorizado" ? "Só o admin principal restaura versões." : `Não restaurou (${String(data)}).`,
     );
   }
@@ -144,9 +145,9 @@ export default function VigiaAdmin() {
               )}
             </div>
             <p className="hint">
-              A cada 5 min o vigia conserta o que travou e compara a operação antes e depois da última mudança de configuração
-              ({p.cfg.janela_min} min depois, mínimo de {p.cfg.amostra_min_pedidos} pedidos em cada lado).
-              {p.cfg.modo === "alertar" ? " Se piorar, avisa. Não volta nada sozinho." : " Se piorar, volta para a última versão boa e avisa."}
+              A cada 5 min o vigia conserta o que travou e compara a operação antes e depois de cada mudança de configuração
+              (de {p.cfg.janela_min} a {p.cfg.janela_max_min} min depois, contra o mesmo horário dos {p.cfg.base_dias} dias anteriores, mínimo de {p.cfg.amostra_min_pedidos} pedidos em cada lado).
+              {p.cfg.modo === "alertar" ? " Se piorar, avisa. Não volta nada sozinho." : " Se piorar, desfaz só o que aquela mudança mexeu e avisa."}
               {" "}Aviso: push para os admins e faixa no Dashboard{p.cfg.whatsapp_ligado ? "" : " (WhatsApp ainda sem provedor)"}.
             </p>
             {p.pode_mudar && (
@@ -204,7 +205,7 @@ export default function VigiaAdmin() {
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--muted)", overflowWrap: "anywhere" }}>
                   {hora(v.at)} · {v.quem ?? "admin"} ·{" "}
-                  {v.origem === "inicial" ? "versão inicial" : v.origem === "restauracao" ? `restaurou a v${v.restaurada_de}` : `mudou ${v.mudou.join(", ")}`}
+                  {v.origem === "inicial" ? "versão inicial" : v.origem === "restauracao" ? (v.desfez ? `vigia desfez a v${v.desfez}` : `restaurou a v${v.restaurada_de}`) : `mudou ${v.mudou.join(", ")}`}
                 </div>
                 {v.motivos && v.motivos.length > 0 && (
                   <div style={{ fontSize: 12.5, color: "var(--danger, #dc2626)" }}>{v.motivos.join(" · ")}</div>
